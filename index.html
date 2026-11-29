@@ -336,6 +336,7 @@
             transmitting: { text: 'Transmitting. Keep your radio keyed.', style: 'transmitting' },
             received:     { text: 'Message received',                     style: 'received' },
             micBlocked:   { text: 'Microphone blocked. Allow microphone access in your browser settings to receive messages.', style: 'warning' },
+            micFailed:    { text: 'Microphone is allowed but could not be connected. Ribbit can send but not receive.', style: 'warning' },
             startFailed:  { text: 'Ribbit could not start. Reload the page to try again.', style: 'warning' }
         };
         let currentStationState = 'starting';
@@ -849,27 +850,117 @@
                     rx_context = null;
                 };
 
+                // ---- Getting microphone audio to the decoder at 8000 samples/s ----
+                // The decoder takes exactly feed_length() samples per digestFeed().
+                const DECODER_RATE = 8000;
+                const decoderBlock = new Float32Array(wasmExports['feed_length']());
+                let decoderBlockCount = 0;
+                const feedDecoder = samples => {
+                    for (let i = 0; i < samples.length; i++) {
+                        decoderBlock[decoderBlockCount++] = listen ? samples[i] : 0;
+                        if (decoderBlockCount === decoderBlock.length) {
+                            _feed.set(decoderBlock);
+                            wasmExports['digestFeed']();
+                            decoderBlockCount = 0;
+                        }
+                    }
+                };
+
+                // Converts audio from the microphone's own sample rate down to
+                // DECODER_RATE. Only needed in browsers (like Firefox) that won't
+                // connect a microphone to an 8000 samples/s audio context.
+                // A windowed-sinc low-pass filter, evaluated at each output time:
+                // it passes Ribbit's band (up to about 2500 Hz) and blocks
+                // everything from 5500 Hz up, which is what would fold back into
+                // that band at 8000 samples/s.
+                class Resampler {
+                    constructor(inputRate, outputRate = DECODER_RATE) {
+                        const cutoff = outputRate / 2;           // 4000 Hz
+                        const transition = 3000;                 // 2500 to 5500 Hz
+                        this.half = Math.ceil(2.75 * inputRate / transition);
+                        this.taps = 2 * this.half;
+                        this.step = inputRate / outputRate;      // input samples per output sample
+                        // Filter coefficients for PHASES fractional positions
+                        this.phases = 256;
+                        this.table = [];
+                        for (let p = 0; p <= this.phases; p++) {
+                            const fraction = p / this.phases;
+                            const row = new Float32Array(this.taps);
+                            let sum = 0;
+                            for (let j = 0; j < this.taps; j++) {
+                                const t = j - this.half + 1 - fraction;  // input samples from the output time
+                                const x = 2 * cutoff / inputRate * t;
+                                const sinc = x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
+                                const w = (t + this.half) / this.taps;   // Blackman window over the kernel
+                                const blackman = 0.42 - 0.5 * Math.cos(2 * Math.PI * w) + 0.08 * Math.cos(4 * Math.PI * w);
+                                row[j] = sinc * blackman;
+                                sum += row[j];
+                            }
+                            for (let j = 0; j < this.taps; j++) { row[j] /= sum; }  // unity gain
+                            this.table.push(row);
+                        }
+                        this.history = new Float32Array(this.taps);
+                        this.position = this.half;  // next output time, in samples of history + input
+                    }
+
+                    process(input) {
+                        const buffer = new Float32Array(this.history.length + input.length);
+                        buffer.set(this.history);
+                        buffer.set(input, this.history.length);
+                        const output = [];
+                        while (this.position + this.half < buffer.length) {
+                            const whole = Math.floor(this.position);
+                            const row = this.table[Math.round((this.position - whole) * this.phases)];
+                            let sum = 0;
+                            for (let j = 0; j < this.taps; j++) {
+                                sum += buffer[whole - this.half + 1 + j] * row[j];
+                            }
+                            output.push(sum);
+                            this.position += this.step;
+                        }
+                        // keep the last `taps` samples for the next block
+                        this.history = buffer.slice(buffer.length - this.taps);
+                        this.position -= buffer.length - this.taps;
+                        return output;
+                    }
+                }
+
+                // Connect the microphone. First try an 8000 samples/s context,
+                // where the browser converts the rate itself (Chrome, Safari).
+                // If the browser refuses (Firefox), use the microphone's own rate
+                // and convert with the Resampler.
+                const connectMicrophone = stream => {
+                    let context = new AudioContext({ sampleRate: DECODER_RATE });
+                    let resampler = null;
+                    let source;
+                    try {
+                        source = context.createMediaStreamSource(stream);
+                    } catch (error) {
+                        context.close();
+                        context = new AudioContext();
+                        source = context.createMediaStreamSource(stream);
+                        resampler = new Resampler(context.sampleRate);
+                        console.log(`Microphone at ${context.sampleRate} samples/s; converting to ${DECODER_RATE}.`);
+                    }
+                    return { context, source, resampler };
+                };
+
                 const startListening = deviceId => {
                     stopListening();
                     const audio = { ...mediaConstraints.audio };
                     if (deviceId) { audio.deviceId = { exact: deviceId }; }
                     return navigator.mediaDevices.getUserMedia({ audio, video: false }).then(stream => {
                         rx_stream = stream;
-                        rx_context = new AudioContext({ sampleRate: 8000 });
-                        const source = rx_context.createMediaStreamSource(stream);
-                        const streamsize = 2048;
-                        const processor = rx_context.createScriptProcessor(streamsize, 1, 1);
+                        const { context, source, resampler } = connectMicrophone(stream);
+                        rx_context = context;
+                        const processor = rx_context.createScriptProcessor(2048, 1, 1);
                         source.connect(processor);
                         processor.connect(rx_context.destination);
+                        decoderBlockCount = 0;
                         // process audio
                         processor.onaudioprocess = (audio) => {
-                            const { inputBuffer } = audio;
-                            const { length } = inputBuffer;
-                            const input = inputBuffer.getChannelData(0);
-                            for (let i = 0; i < length; i++) {
-                                _feed[i] = listen ? input[i] : 0;
-                            }
-                            wasmExports['digestFeed']();
+                            const input = audio.inputBuffer.getChannelData(0);
+                            feedDecoder(resampler ? resampler.process(input) : input);
                         }
                         rx_context.onstatechange = showListeningState;
                         showListeningState();
@@ -884,7 +975,10 @@
                             return startListening('');
                         }
                         console.error('Microphone not available:', error);
-                        setStatus('micBlocked');
+                        // Only a refused permission means "blocked"; anything else
+                        // (like an audio setup the browser won't do) is a different problem.
+                        const permissionRefused = error.name === 'NotAllowedError' || error.name === 'SecurityError';
+                        setStatus(permissionRefused ? 'micBlocked' : 'micFailed');
                     });
                 };
 
