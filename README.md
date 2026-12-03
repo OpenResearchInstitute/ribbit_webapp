@@ -44,7 +44,7 @@ For more information about how Ribbit came to be check out [this repo](https://g
 
 From 1.0, Ribbit sends and receives with ROBUSTO, an OFDM (orthogonal frequency-division multiplexing) modem by [Ahmet Inan](https://github.com/xdsopl). The `modem/` folder holds its WebAssembly modules and the audio code from his Rattlechan, used as they are under the 0BSD license. [modem/README.md](modem/README.md) says where each file came from and how to update them.
 
-The modem Ribbit used before 1.0, also by Ahmet, was built with [emscripten](https://emscripten.org/) from `ribbit.cc` in the `webassembly` directory, based on the [Ribbit Android](https://github.com/OpenResearchInstitute/Ribbit_Android) app. That source stays in the repository for reference; the app no longer uses it.
+The modem Ribbit used before 1.0, also by Ahmet, was built with [emscripten](https://emscripten.org/) from `ribbit.cc` in the `webassembly` directory, based on the [Ribbit Android](https://github.com/OpenResearchInstitute/Ribbit_Android) app. That source stays in the repository as a historical reference design, labeled as such in [webassembly/README.md](webassembly/README.md); the app no longer uses it.
 
 ## index.html
 
