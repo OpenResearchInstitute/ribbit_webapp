@@ -1,2 +1,3 @@
 localhost*
-run.bat__pycache__/
+run.bat
+__pycache__/
