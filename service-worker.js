@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ribbit-cache-v14';  // bump on every release
+const CACHE_NAME = 'ribbit-cache-v15';  // bump on every release
 const urlsToCache = [
     '/',
     '/index.html',

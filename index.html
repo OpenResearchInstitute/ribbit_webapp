@@ -44,7 +44,6 @@
             font-family: 'NotoSansDisplay-Regular';
             padding: 0;
             margin: 0;
-            overflow: hidden;
             --light-green: #7FCF21;
             --middle-green: #509511;
             --dark-green: #106C2F;
@@ -91,9 +90,15 @@
             width: 100%;
         }
 
+        /* The app fills the screen: title, status and the message box keep
+           their size and the chat in the middle scrolls. If larger text
+           leaves too little room for the chat, the whole page scrolls
+           instead, so nothing is ever cut off. */
         body {
             height: 100dvh;
             width: 100dvw;
+            overflow-x: hidden;
+            overflow-y: auto;
             background: var(--dark-green);
             display: flex;
             flex-direction: column;
@@ -102,17 +107,43 @@
         }
 
         #titlebar {
+            flex: none;
             background: var(--dark-green);
             padding: 0 .25rem 0 1rem;
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 0.5rem;
             box-shadow: 0 0 1rem black;
             font-family: 'NotoSansDisplay-Bold';
             font-size: 1.75rem;
             color: var(--light-green);
             z-index: 3;
-            height: 4rem;
+            min-height: 4rem;
+        }
+
+        /* "Ribbit" and its version: the page's main heading, looking as it always has */
+        #titlebar>#appTitle {
+            font-size: 1em;
+            font-weight: bold;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            column-gap: 0.5rem;
+        }
+
+        #appTitle>#appVersion {
+            font-weight: normal;
+            font-style: italic;
+        }
+
+        /* Status, update notice and chat. The chat takes the room that's left,
+           but never less than 10rem, so it stays usable with very large text. */
+        #main {
+            flex: 1 1 0;
+            min-height: 10rem;
+            display: flex;
+            flex-direction: column;
         }
 
         #titlebar>#modeTitle {
@@ -133,6 +164,7 @@
            icon only reinforce it. All color pairs meet the 4.5:1 contrast
            ratio from the Web Content Accessibility Guidelines. */
         #status {
+            flex: none;
             display: flex;
             align-items: center;
             gap: 0.6rem;
@@ -227,7 +259,8 @@
             justify-content: space-between;
             align-items: center;
             padding: 1.5svh 2.5svh;
-            height: 6.5rem;
+            flex: none;
+            min-height: 6.5rem;   /* grows with larger text */
             z-index: 1;
             box-shadow: 0 0 1rem black;
         }
@@ -237,7 +270,7 @@
             display: flex;
             flex-direction: column;
             gap: 0.25rem;
-            height: 100%;
+            align-self: stretch;
             margin-right: 1rem;
         }
 
@@ -279,20 +312,22 @@
             resize: none;
             background: var(--light-green);
             padding: 0.4rem;
-            min-height: 0;
+            min-height: 3.5rem;   /* about two lines of text */
             font-size: 1rem;
             border-radius: var(--radius);
             font-family: 'NotoSansDisplay-Regular';
         }
 
+        /* 4rem normally; with very large text, no wider than a fifth of the screen */
         #input>#encodebutton {
-            height: 4rem;
-            width: 4rem;
+            height: min(4rem, 20vw);
+            width: min(4rem, 20vw);
             flex: none;
         }
 
         #chat {
-            height: -webkit-fill-available;
+            flex: 1;
+            min-height: 0;
             overflow-y: scroll;
             overflow-x: hidden;
             background: white;
@@ -301,14 +336,25 @@
             padding: 0.5rem;
         }
 
+        /* The chat can take keyboard focus, so arrow keys and Page Up/Down scroll it */
+        #chat:focus-visible {
+            outline: 0.2rem solid #0B4D21;
+            outline-offset: -0.2rem;
+        }
+
         .message {
             margin: 0.5rem 0.25rem;
             font-size: 1.1rem;
         }
 
+        /* Name and time side by side; the time moves under the name when
+           there isn't room (narrow screens, larger text) */
         .message>.sender {
             display: flex;
+            flex-wrap: wrap;
             justify-content: space-between;
+            align-items: flex-end;
+            column-gap: 0.5rem;
         }
 
         .message.tx>.sender {
@@ -350,18 +396,14 @@
             }
 
             #titlebar {
-                height: 3.5rem;
+                min-height: 3.5rem;
             }
+        }
 
-
-
-            #input {
-                height: 6.5rem;
-            }
-
-            #input>#encodebutton {
-                height: 4rem;
-                width: 4rem;
+        /* People who ask for less motion: the settings panel appears without sliding */
+        @media (prefers-reduced-motion: reduce) {
+            #settings {
+                transition: none !important;
             }
         }
     </style>
@@ -371,7 +413,7 @@
         const STATION_STATES = {
             starting:     { text: 'Starting up…',                         style: 'starting' },
             listening:    { text: 'Listening',                            style: 'listening' },
-            tapToListen:  { text: 'Tap anywhere to start listening',      style: 'warning' },
+            tapToListen:  { text: 'Tap the screen or press a key to start listening', style: 'warning' },
             transmitting: { text: 'Transmitting. Keep your radio keyed.', style: 'transmitting' },
             received:     { text: 'Message received',                     style: 'received' },
             micBlocked:   { text: 'Microphone blocked. Allow microphone access in your browser settings to receive messages.', style: 'warning' },
@@ -1121,11 +1163,11 @@
     </script>
 
 <body>
-    <div id="titlebar">
+    <header id="titlebar">
         <!-- App version follows the over-the-air format (spec/RIBBIT_PAYLOAD_V1.md):
              0.9.x reads Payload v1 but still sends the legacy format;
              1.0.0 is the first version that sends Payload v1. -->
-        <b>Ribbit</b><i style="padding: 0vh 1vw;">v1.0.0</i>
+        <h1 id="appTitle">Ribbit <span id="appVersion">v1.0.1</span></h1>
         <div id="modeTitle"> CHAT
             <button id="menuButton" class="iconButton" onclick="toggleSettings();"
                 aria-label="Open settings" aria-expanded="false" aria-controls="settings">
@@ -1141,7 +1183,7 @@
                     }
                     // The parts of the app that sit behind the settings panel
                     const setBehindSettingsInert = isInert => {
-                        ['status', 'chat', 'input'].forEach(id => {
+                        ['status', 'updateNotice', 'chat', 'input'].forEach(id => {
                             const element = document.getElementById(id);
                             if (element) { element.inert = isInert; }
                         });
@@ -1217,7 +1259,8 @@
                 }
             </style>
         </div>
-    </div>
+    </header>
+    <main id="main">
     <!-- Station status: always visible, announced by screen readers -->
     <div id="status" class="starting" role="status">
         <span id="statusIcon" aria-hidden="true"></span>
@@ -1227,7 +1270,7 @@
     <div id="updateNotice" role="status"></div>
     <div id="settings" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" inert>
         <div class="setting">
-            <h1 id="settingsTitle" tabindex="-1">Settings</h1>
+            <h2 id="settingsTitle" tabindex="-1">Settings</h2>
         </div>
         <!-- Mode choice hidden until a second mode exists. Chat is the only
              working mode; "QSO" (a two-way radio contact) is planned.
@@ -1281,7 +1324,7 @@
         <div class="setting" id="gpsRow">
             <button id="updateGPS" onclick="UpdateGPSPosition();">
                 Update GPS Position
-                <svg viewBox="0 0 8 11">
+                <svg viewBox="0 0 8 11" aria-hidden="true" focusable="false">
                     <path id="GPSIcon" fill="var(--dark-green)" d="M 4 11 
                         q -4 -7 -2 -9
                         q 2 -2 4 0
@@ -1297,6 +1340,8 @@
             </div>
             <script type="text/javascript">
                 UpdateGPSPosition = () => {
+                    const gpsStatus = document.getElementById('gpsStatus');
+                    gpsStatus.textContent = 'Finding your location…';
                     navigator.geolocation.getCurrentPosition(location => {
                         document.getElementById('latitude').value = location.coords.latitude;
                         document.getElementById('longitude').value = location.coords.longitude;
@@ -1355,12 +1400,13 @@
                         }
                         const result = latLonToQth(lat, lon);
                         document.getElementById('gridsquare').value = result.qth;
+                        gpsStatus.textContent = `Location found. Grid square set to ${result.qth}.`;
                     }, err => {
                         console.log(err);
-                        if (err.code === 1) {
-                            alert('Please enable location services.');
-                            document.getElementById('GPSIcon').setAttribute('fill', 'black');
-                        }
+                        document.getElementById('GPSIcon').setAttribute('fill', 'var(--dark-green)');
+                        gpsStatus.textContent = err.code === 1
+                            ? 'Location is turned off for Ribbit. Allow location in your browser settings, or type your grid square below.'
+                            : 'Your location could not be found. Try again outdoors, or type your grid square below.';
                     }, {
                         enableHighAccuracy: true,
                         timeout: 5000,
@@ -1369,6 +1415,7 @@
                 }
             </script>
         </div>
+        <p id="gpsStatus" class="settingHint" role="status"></p>
         <div class="setting">
             <label for="gridsquare">Grid Square:</label>
             <input id="gridsquare" type="text" autocomplete="off" aria-describedby="gridsquareHint">
@@ -1516,9 +1563,10 @@
                 color: var(--light-green);
                 background: #0B4D21;
                 position: fixed;
-                padding-top: 3rem;
+                padding-top: 0.5rem;
+                box-sizing: border-box;
                 width: 100svw;
-                height: calc(100svh - 3rem);
+                height: 100dvh;   /* set to fit under the title bar when it opens */
                 /* top: 0svh; */
                 top: -100svh;
                 overflow-y: auto;
@@ -1530,7 +1578,7 @@
                 z-index: 2;
             }
 
-            #settings>h1 {
+            #settingsTitle {
                 font-family: 'NotoSansDisplay-Bold';
                 font-size: 2rem;
                 text-align: center;
@@ -1542,23 +1590,23 @@
                 flex-shrink: 0;
             }
 
+            /* A label and its field side by side; with larger text the
+               field moves under its label instead of off the screen */
             .setting {
                 display: flex;
+                flex-wrap: wrap;
+                gap: 0.25rem 0.5rem;
                 padding: 0.5svh 1.5svw;
                 justify-content: space-between;
                 align-items: center;
             }
 
             @media screen and (orientation: landscape) {
-                #settings {
-                    height: 91 svh;
-                }
-
                 .setting {
                     padding: 2rem 1rem;
                 }
 
-                #settings>h1 {
+                #settingsTitle {
                     font-size: 3rem;
                 }
             }
@@ -1616,8 +1664,10 @@
 
             .setting>#updateGPS {
                 font-family: 'NotoSansDisplay-Bold';
+                background: #0B4D21;
+                color: #FFFFFF;
                 border-radius: var(--radius);
-                border: 1px var(--light-green) solid;
+                border: 0.15rem var(--light-green) solid;
                 width: auto;
                 display: flex;
                 flex-direction: row;
@@ -1763,9 +1813,18 @@
                     document.dispatchEvent(new CustomEvent('microphoneChanged'));
                 }
             }
+            // The panel opens just below the title bar, whatever height larger
+            // text has given it, so the title bar never covers "Settings".
+            const placeSettingsUnderTitle = () => {
+                const settings = document.getElementById('settings');
+                const below = document.getElementById('titlebar').getBoundingClientRect().bottom;
+                settings.style.top = `${below}px`;
+                settings.style.height = `calc(100dvh - ${below}px)`;
+            };
+            window.addEventListener('resize', () => { if (settingsOpen) { placeSettingsUnderTitle(); } });
             document.addEventListener('openSettings', e => {
                 const settings = document.getElementById('settings');
-                settings.style.top = '0svh';
+                placeSettingsUnderTitle();
                 // check local storage for values
                 const db = window.localStorage;
                 if (!db) {
@@ -1803,14 +1862,23 @@
             document.addEventListener('closeSettings', e => {
                 const settings = document.getElementById('settings');
                 settings.style.top = '-100svh';
+                document.getElementById('gpsStatus').textContent = '';
+            });
+            document.getElementById('settings').addEventListener('keydown', e => {
+                if (e.key !== 'Escape' || !settingsOpen) { return; }
+                if (document.getElementById('clearMessagesConfirm').open) { return; }   // the dialog handles its own Escape
+                if (document.getElementById('cancel').hidden) { return; }                // first launch: a station ID is needed
+                e.preventDefault();
+                closeSettings();
             });
         </script>
     </div>
     <!-- role="log": screen readers announce new messages as they arrive.
          Announcing starts after saved messages are restored, so opening the
          app doesn't read out the whole history. -->
-    <div id="chat" role="log" aria-label="Messages" aria-live="off">
+    <div id="chat" role="log" aria-label="Messages" aria-live="off" tabindex="0">
     </div>
+    </main>
     <script type="text/javascript">
         // Turn on screen reader announcements for the chat log. Called once
         // saved messages are restored, with a fallback in case restoring fails.
@@ -1991,6 +2059,14 @@
                 if (gridsquare.length > 0) { label += ` @${gridsquare}`; }
                 if (phone.length > 0) { label += ` ${phone}`; }
                 nameElement.innerText = label;
+                // Sighted readers tell our messages by their side of the screen;
+                // screen readers hear "(you)" after our station ID.
+                if (newMessage.classList.contains('tx')) {
+                    const you = document.createElement('span');
+                    you.className = 'visuallyHidden';
+                    you.textContent = ' (you)';
+                    nameElement.appendChild(you);
+                }
                 // Each station's color comes from its first three characters.
                 // A shorter station ID uses the characters it has.
                 const callsignToColor = cs => {
@@ -2038,7 +2114,7 @@
             }
         });
     </script>
-    <div id="input">
+    <section id="input" aria-label="Write a message">
         <div id="composeArea">
             <textarea id="textarea" placeholder="Type a message" aria-label="Message" aria-describedby="charCount"></textarea>
             <div id="charCount"></div>
@@ -2053,7 +2129,7 @@
         <svg id="savewav" viewBox="0 0 10 10" height="30" style="display: none;">
             <rect width="10" height="10" rx="2" fill="var(--light-green)" />
         </svg>
-    </div>
+    </section>
 </body>
 
 </html>
