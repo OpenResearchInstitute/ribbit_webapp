@@ -2,7 +2,7 @@
 
 This is the official repo for the [Ribbit Web App](https://app.ribbitradio.org)
 
-![Ribbit Icon](/ribbiticon-512.png)
+![Ribbit Icon](/icons/ribbiticon-512.png)
 
 ## Welcome to the Ribbit Web App!
 
@@ -12,7 +12,7 @@ With the Ribbit Web App, you can dive deep into the codebase and inspect every a
 
 By accessing the source code, you can gain insights into the innovative techniques and technologies used in the Ribbit Web App. You can also contribute to the project by submitting bug reports, suggesting improvements, or even submitting your own code enhancements.
 
-The code base is entirely written in the index.html file, the only external javascript file is the service-worker.js for caching files for off-line operation and the ribbit.wasm which listens to the microphone and decodes any incoming signals. There are also a bunch of icons that mobile devices seem to love.
+The code base is entirely written in the index.html file, the only external javascript file is the service-worker.js for caching files for off-line operation and the ribbit.wasm which listens to the microphone and decodes any incoming signals. App icons for phones and browsers live in the `icons/` folder; README screenshots live in `media/`.
 
 ## Update 2026.11.25
 
@@ -42,17 +42,19 @@ Monolithic files tend to get awkward to work with, but in this case I figured th
 
 ## PWA status
 
-Once some experimentation is done I'll add in the "install app" button to the settings panel. I'll also want to add an instructions page for general use as well as how to share the page. I'll be adding some of that functionality soon, I promise.
+Ribbit installs as an app (Progressive Web App) from the browser menu and works offline once installed. The service worker caches the page, the decoder, the manifest and the app icons. An in-app install button, a usage instructions page and a "how to share" page are still to come.
 
-### settings
+### Settings
 
-![settings](/media/settings.png)
+![Settings page](/media/settings.png)
 
-The settings panel still needs some work, there are some known bugs here.
+Station ID can be your callsign, a tactical call sign, or another station ID. Phone number is optional and is not transmitted when left blank.
 
-![settings](/media/chat.png)
+### Chat
 
-The chat window also requires some work, so if you have specific thoughts please create a new Issue.
+![Chat window](/media/chat.png)
+
+If you have thoughts on either screen, please open an Issue.
 
 ## Next Steps
 

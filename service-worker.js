@@ -1,14 +1,15 @@
-const CACHE_NAME = 'ribbit-cache-v10';  // bump on every release
+const CACHE_NAME = 'ribbit-cache-v11';  // bump on every release
 const urlsToCache = [
     '/',
     '/index.html',
     '/ribbit.wasm',
     '/ribbit.webmanifest',
-    '/ribbiticon-32.png',
-    '/ribbiticon-64.png',
-    '/ribbiticon-128.png',
-    '/ribbiticon-256.png',
-    '/ribbiticon-512.png'
+    '/icons/ribbiticon-32.png',
+    '/icons/ribbiticon-64.png',
+    '/icons/ribbiticon-128.png',
+    '/icons/ribbiticon-192.png',
+    '/icons/ribbiticon-256.png',
+    '/icons/ribbiticon-512.png'
 ];
 
 self.addEventListener('install', event => {
