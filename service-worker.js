@@ -1,9 +1,21 @@
-const CACHE_NAME = 'ribbit-cache-v13';  // bump on every release
+const CACHE_NAME = 'ribbit-cache-v14';  // bump on every release
 const urlsToCache = [
     '/',
     '/index.html',
-    '/ribbit.wasm',
     '/ribbit.webmanifest',
+    // the ROBUSTO modem and its audio code (modem/README.md); both sample
+    // rates, so the app works offline whichever rate the phone's audio uses
+    '/modem/robusto.js',
+    '/modem/base40.js',
+    '/modem/wasm.js',
+    '/modem/receiver.js',
+    '/modem/transmitter.js',
+    '/modem/decoder_worker.js',
+    '/modem/capture_worklet.js',
+    '/modem/robusto_encoder_44100.wasm',
+    '/modem/robusto_encoder_48000.wasm',
+    '/modem/robusto_decoder_44100.wasm',
+    '/modem/robusto_decoder_48000.wasm',
     '/icons/ribbiticon-32.png',
     '/icons/ribbiticon-64.png',
     '/icons/ribbiticon-128.png',

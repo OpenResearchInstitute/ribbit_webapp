@@ -47,46 +47,47 @@ def test_grid_round_trip_all_lengths():
 
 
 def test_message_round_trip():
-    f = encode_message("W5NYV", 513, "Net check-in, all OK here", grid="DM12jw",
-                       heard=[("W6ORI", 7), ("AB3E", 300)])
-    assert len(f) == FRAME_LENGTH and is_v1(f)
-    p = dict(parse(f))
-    assert p == {"station_id": "W5NYV", "msg_num": 513, "text": "Net check-in, all OK here",
-                 "grid": "DM12jw", "heard": [("W6ORI", 7), ("AB3E", 300)]}
+    p = encode_message(513, "Net check-in, all OK here", grid="DM12jw", phone="+1 555 0100")
+    assert receive(p + bytes(20), "W5NYV") == {
+        "msg_num": 513, "text": "Net check-in, all OK here", "grid": "DM12jw",
+        "phone": "+15550100", "station_id": "W5NYV"}
 
 
-def test_heard_only_fills_leftover_space():
+def test_heard_only_fills_the_modes_spare_room():
     many = [(f"K{i}", i) for i in range(100)]
-    f = encode_message("W5NYV", 1, "x" * 200, heard=many)
-    p = dict(parse(f))
-    assert p["text"] == "x" * 200
-    # 256 - 7 (station) - 2 (bundle) - 3 (num) - 202 (text) - 2 (heard hdr) = 40 -> 5 entries
-    assert len(p["heard"]) == 5
-    f = encode_message("W5NYV", 1, "x" * 242)          # largest text with no extras
-    assert dict(parse(f))["text"] == "x" * 242
+    core = encode_message(1, "hello")
+    assert encode_message(1, "hello", heard=many) == core           # no capacity: no room
+    p = encode_message(1, "hello", heard=many, capacity=len(core) + 2 + 8 * 5 + 7)
+    assert len(dict(parse(p))["heard"]) == 5                        # 5 whole entries fit
+    big = encode_message(1, "hello", heard=many, capacity=4000)
+    assert len(dict(parse(big))["heard"]) == 254 // 8              # one short record at most
+
+
+def test_text_room_and_limit():
+    assert text_room() == 251
+    assert text_room(grid="DM12jw") == 246
+    assert text_room(grid="DM12jw", phone="+15550100") == 246 - 11
+    encode_message(1, "x" * 251)
     try:
-        encode_message("W5NYV", 1, "x" * 243)
+        encode_message(1, "x" * 252)
     except ValueError:
         pass
     else:
         raise AssertionError("over-long message accepted")
 
 
-def test_legacy_frames_are_not_v1():
-    for legacy in ["Michelle|W5NYV|DM12jw|&=hi", "|W5NYV||&=hi"]:
-        assert not is_v1(legacy.encode().ljust(256, b"\0"))
+def test_station_id_from_record_wins_over_preamble():
+    p = bytes([FROM_CALL]) + encode_station_id("DL1ABC") + record(TEXT_UTF8, b"Servus")
+    assert receive(p, "GATEWAY")["station_id"] == "DL1ABC"
 
 
 def test_unknown_optional_record_is_skipped():
-    f = bytearray(encode_message("W5NYV", 2, "hi"))
-    # append an unknown variable-length optional record (0x30) inside the frame end
-    end = f.index(0, 20)
-    f[end:end + 4] = bytes([0x30, 2, 0xAA, 0xBB])
-    assert dict(parse(bytes(f)))["text"] == "hi"
+    p = fixed(MSG_NUM, (2).to_bytes(2, "little")) + record(0x30, b"\xaa\xbb") + record(TEXT_UTF8, b"hi")
+    assert receive(p, "W5NYV")["text"] == "hi"
 
 
 def test_signed_frame_is_unsupported_not_malformed():
-    frame = bytes([0x20, 96]) + bytes(96) + bytes(158)   # a Signed record shell
+    frame = bytes([0x20, 96]) + bytes(96)                # a Signed record shell
     try:
         parse(frame)
     except Unsupported:
@@ -96,10 +97,9 @@ def test_signed_frame_is_unsupported_not_malformed():
 
 
 def test_zero_inside_bundle_is_malformed():
-    f = bytearray(encode_message("W5NYV", 3, "hi"))
-    f[9] = 0x00                       # first byte inside the Bundle
+    p = bytes([FROM_CALL]) + encode_station_id("DL1ABC") + record(BUNDLE, b"\x00" + record(TEXT_UTF8, b"hi"))
     try:
-        parse(bytes(f))
+        parse(p)
     except Malformed:
         pass
     else:
@@ -107,9 +107,8 @@ def test_zero_inside_bundle_is_malformed():
 
 
 def test_must_understand_type_is_unsupported():
-    frame = bytes([0xF0, 1, 0xAA]) + bytes(253)
     try:
-        parse(frame)
+        parse(bytes([0xF0, 1, 0xAA]))
     except Unsupported:
         pass
     else:
@@ -117,16 +116,15 @@ def test_must_understand_type_is_unsupported():
 
 
 def print_vectors():
-    print("Station ID W5NYV")
-    print("  Ribbit / Rattlechan:", encode_station_id("W5NYV").hex(" "))
-    print("  Opulent Voice:      ", opulent_voice_station_id("W5NYV").hex(" "))
+    print("Station ID W5NYV (ROBUSTO preamble, From-Call, Heard)")
+    print("  Ribbit / Rattlechan / ROBUSTO:", encode_station_id("W5NYV").hex(" "))
+    print("  Opulent Voice:                ", opulent_voice_station_id("W5NYV").hex(" "))
     for g in ("DM12", "DM12jw", "DM12jw45"):
         print(f"Grid {g}: {encode_grid(g).hex(' ')}  (value {int.from_bytes(encode_grid(g), 'little'):,})")
-    f = encode_message("W5NYV", 513, "Hello from Ribbit", grid="DM12jw", heard=[("W6ORI", 7)])
-    used = 7 + 2 + f[8]          # From-Call, Bundle type and length, Bundle contents
-    print(f"Example frame, first {used} of 256 bytes (rest zeros):")
-    print("  " + f[:used].hex(" "))
-    print("Overhead before text:", 7 + 2 + 3 + 2, "bytes; largest text with no extras: 242 bytes")
+    p = encode_message(513, "Hello from Ribbit", grid="DM12jw", heard=[("W6ORI", 7)], capacity=40)
+    print(f"Example payload, {len(p)} bytes (ROBUSTO pads it to its mode's size):")
+    print("  " + p.hex(" "))
+    print("Overhead before text: 5 bytes; largest text with no extras:", text_room(), "bytes")
 
 
 if __name__ == "__main__":

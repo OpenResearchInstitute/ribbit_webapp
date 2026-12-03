@@ -321,6 +321,15 @@
             font-family: 'NotoSansDisplay-Medium';
         }
 
+        /* "Heard by" under our own messages: dark green on white, 10.0:1 */
+        .message>.heardBy {
+            background: none;   /* every <p> is light green by default */
+            font-size: 0.9rem;
+            color: #0B4D21;
+            padding: 0.15rem 0.25rem;
+            text-align: right;
+        }
+
         .message>.sender>.time {
             background: none;
             font-size: 0.8rem;
@@ -367,7 +376,9 @@
             received:     { text: 'Message received',                     style: 'received' },
             micBlocked:   { text: 'Microphone blocked. Allow microphone access in your browser settings to receive messages.', style: 'warning' },
             micFailed:    { text: 'Microphone is allowed but could not be connected. Ribbit can send but not receive.', style: 'warning' },
-            startFailed:  { text: 'Ribbit could not start. Reload the page to try again.', style: 'warning' }
+            startFailed:  { text: 'Ribbit could not start. Reload the page to try again.', style: 'warning' },
+            tooOld:       { text: 'This browser is too old for Ribbit\'s modem. Update it or try another browser.', style: 'warning' },
+            sendFailed:   { text: 'Your message could not be sent. Try again.', style: 'warning' }
         };
         let currentStationState = 'starting';
         let receivedTimer = null;
@@ -495,11 +506,13 @@
         }
     </script>
     <script type="text/javascript">
-        // ---- Reading received frames: Ribbit Payload v1 and the legacy format ----
-        // See spec/RIBBIT_PAYLOAD_V1.md. This release only READS v1 frames;
-        // it still SENDS the legacy "name|stationID|grid|phone&=message" text.
-        // The reference implementation is spec/ribbit_payload.py; both must
-        // read the same bytes the same way.
+        // ---- Ribbit Payload v1: the bytes inside each ROBUSTO frame ----
+        // See spec/RIBBIT_PAYLOAD_V1.md. The reference implementation is
+        // spec/ribbit_payload.py: both must turn the same message into the
+        // same bytes, and read the same bytes the same way.
+        // ROBUSTO's preamble carries the station ID, so a Ribbit payload has
+        // no From-Call of its own. ROBUSTO pads it with zeros to the size of
+        // the mode it picked; a zero byte ends the records.
         const RibbitPayload = (() => {
             // Rattlechan v0 types Ribbit reads
             const FROM_CALL = 0x01, FROM_NAME = 0x02, BUNDLE = 0x22;
@@ -509,6 +522,8 @@
             const MSG_NUM = 0x8B, GRID = 0x93, HEARD = 0xC0, PHONE = 0xC1;
             // types 0x80-0xBF have a fixed size, one size per block of eight
             const FIXED_SIZES = [1, 2, 4, 6, 8, 12, 16, 32];
+            // Ribbit's cap on a message (everything but Heard), spec section 4
+            const PAYLOAD_LIMIT = 256;
             // Text-Table encodings, in Rattlechan's order (SPEC.md)
             const TEXT_TABLE_LABELS = ['IBM866', 'ISO-8859-2', 'ISO-8859-3', 'ISO-8859-4',
                 'ISO-8859-5', 'ISO-8859-6', 'ISO-8859-7', 'ISO-8859-8', 'ISO-8859-10',
@@ -523,9 +538,17 @@
             // posts, addressing...): shown as a notice, never as corruption.
             class Unsupported extends Error { }
 
-            // Station ID: base-40, first character most significant, 48-bit
-            // little-endian. 0 space, 1 unused, 2 '-', 3 '/', 4-13 digits, 14-39 A-Z.
+            // ---------------------------------------------- station ID
+            // Base-40, first character most significant, 48-bit little-endian.
+            // 0 space, 1 unused, 2 '-', 3 '/', 4-13 digits, 14-39 A-Z.
             const B40 = ' ?-/0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+            const encodeStationId = id => {
+                let value = 0;
+                for (const c of id.toUpperCase()) { value = value * 40 + B40.indexOf(c); }
+                const six = new Uint8Array(6);
+                for (let i = 0; i < 6; i++) { six[i] = value % 256; value = Math.floor(value / 256); }
+                return six;
+            };
             const decodeStationId = six => {
                 let value = 0;
                 for (let i = 5; i >= 0; i--) { value = value * 256 + six[i]; }  // < 2^53, exact
@@ -539,9 +562,23 @@
                 }
                 return id;
             };
+            // Station IDs Ribbit accepts: the characters both Rattlechan and
+            // Opulent Voice can carry (spec section 6).
+            const isValidStationId = id => /^[A-Z0-9\/-]{1,9}$/.test(id);
 
-            // Grid square: one u32, 4, 6 or 8 characters (spec section 9)
+            // ---------------------------------------------- grid square
+            // One u32: 4, 6 or 8 characters (spec section 9)
             const GRID6_BASE = 32400, GRID8_BASE = 32400 + 18662400, GRID_END = GRID8_BASE + 1866240000;
+            const isValidGrid = g => /^[A-Ra-r]{2}[0-9]{2}([A-Xa-x]{2}([0-9]{2})?)?$/.test(g);
+            const encodeGrid = locator => {
+                const g = locator.toUpperCase();
+                const letter = (i, base = 65) => g.charCodeAt(i) - base;
+                let index = ((letter(0) * 18 + letter(1)) * 10 + Number(g[2])) * 10 + Number(g[3]);
+                if (g.length >= 6) { index = (index * 24 + letter(4)) * 24 + letter(5); }
+                if (g.length === 8) { index = (index * 10 + Number(g[6])) * 10 + Number(g[7]); }
+                const value = index + (g.length === 8 ? GRID8_BASE : g.length === 6 ? GRID6_BASE : 0);
+                return new Uint8Array([value & 255, (value >>> 8) & 255, (value >>> 16) & 255, Math.floor(value / 2 ** 24)]);
+            };
             const decodeGrid = four => {
                 let value = (four[0] | four[1] << 8 | four[2] << 16) + four[3] * 2 ** 24;
                 if (value >= GRID_END) { throw new Malformed('grid square out of range'); }
@@ -574,6 +611,47 @@
                     + String.fromCharCode(97 + Math.min(Math.floor(x), 23), 97 + Math.min(Math.floor(y), 23));
             };
 
+            // ---------------------------------------------- sending
+            const lengthBytes = n => n < 255 ? [n] : [0xFF, (n - 255) & 255, ((n - 255) >> 8) & 255, (n - 255) >> 16];
+            const record = (type, data) => [type, ...lengthBytes(data.length), ...data];
+            const fixed = (type, data) => [type, ...data];
+            const phoneDigits = phone => phone.replace(/[ -]/g, '');
+            const isValidPhone = phone => /^\+?[0-9]{1,15}$/.test(phoneDigits(phone)) && phoneDigits(phone).length <= 16;
+
+            // How many bytes of text fit with these extras (spec section 4)
+            const textRoom = ({ grid = '', phone = '' } = {}) => {
+                let used = 3 + 2;                                          // Msg-Num, Text type + length
+                if (grid && isValidGrid(grid)) { used += 5; }
+                if (phone && isValidPhone(phone)) { used += 2 + phoneDigits(phone).length; }
+                return PAYLOAD_LIMIT - used;
+            };
+
+            // One message as payload bytes, without padding. Sending takes two
+            // steps (spec section 4): encode without heard and let ROBUSTO pick
+            // a mode for that length, then encode again with heard and the
+            // capacity of that mode. Heard entries only fill room the mode
+            // already has, so they never make a transmission longer.
+            const encodeMessage = ({ msgNum, text, grid = '', phone = '', heard = [], capacity = 0 }) => {
+                const bytes = [...fixed(MSG_NUM, [msgNum & 255, msgNum >> 8])];
+                bytes.push(...record(TEXT_UTF8, new TextEncoder().encode(text)));
+                if (grid && isValidGrid(grid)) { bytes.push(...fixed(GRID, encodeGrid(grid))); }
+                if (phone && isValidPhone(phone)) {
+                    bytes.push(...record(PHONE, new TextEncoder().encode(phoneDigits(phone))));
+                }
+                if (bytes.length > PAYLOAD_LIMIT) { throw new RangeError('message too long'); }
+                const room = Math.min((capacity || bytes.length) - bytes.length - 2, 254);  // 2 = Heard type + length
+                const count = Math.min(heard.length, Math.max(0, Math.floor(room / 8)));
+                if (count > 0) {
+                    const entries = [];
+                    for (const [id, num] of heard.slice(0, count)) {
+                        entries.push(...encodeStationId(id), num & 255, num >> 8);
+                    }
+                    bytes.push(...record(HEARD, entries));
+                }
+                return { bytes: new Uint8Array(bytes), heardSent: count };
+            };
+
+            // ---------------------------------------------- receiving
             const decodeText = (type, data) => {
                 try {
                     if (type === TEXT_UTF8) { return new TextDecoder('utf-8', { fatal: true }).decode(data); }
@@ -655,6 +733,7 @@
             // Message references seen in the last hour, so repeats show once
             const DUPLICATE_WINDOW_MS = 60 * 60 * 1000;
             const seen = new Map();
+            const markSeen = (stationId, msgNum) => { seen.set(`${stationId}:${msgNum}`, Date.now()); };
             const isDuplicate = (stationId, msgNum) => {
                 const key = `${stationId}:${msgNum}`, now = Date.now();
                 for (const [k, t] of seen) { if (now - t > DUPLICATE_WINDOW_MS) { seen.delete(k); } }
@@ -667,698 +746,346 @@
             // so v1 fields are put in that shape. A '|' can't appear in a field.
             const noBars = s => (s || '').replace(/\|/g, '/');
 
-            // One received 256-byte frame. Returns
-            //   { kind: 'text', sender, message }    a message to show
-            //   { kind: 'notice', message }          valid, but not something Ribbit shows yet
-            //   null                                 nothing to show (corrupt, empty or a repeat)
-            // Read a frame as records. Returns
-            //   { kind: 'text' | 'notice' | 'repeat' | 'empty', ... }  if it parses
-            //   null                                                  if it doesn't
-            const decodeRecords = frame => {
+            // One received ROBUSTO frame: its payload, and the station ID from
+            // its preamble. Returns
+            //   { kind: 'text', sender, message, stationId, msgNum, heard }   a message to show
+            //   { kind: 'notice', message }                                    valid, but not shown yet
+            //   null                                                           nothing to show
+            // A From-Call record, if another client sent one, names the station
+            // instead of the preamble (spec section 12).
+            const decodePayload = (payload, preambleStationId) => {
                 let fields;
                 try {
-                    fields = parseRecords(frame);
+                    fields = parseRecords(payload);
                 } catch (error) {
                     if (error instanceof Unsupported) {
                         console.info('Ribbit v1:', error.message);
                         return { kind: 'notice', message: 'Received a message from another system that Ribbit can\'t display yet.' };
                     }
-                    console.info('Not readable as records:', error.message);
+                    console.warn('Frame dropped:', error.message);
                     return null;
                 }
                 const f = {};
                 for (const [field, value] of fields) { if (!(field in f)) { f[field] = value; } }
-                if (f.heard) { console.info('Heard receipts (shown in a later release):', f.heard); }
-                if (!f.stationId || f.text === undefined) { return { kind: 'empty' }; }
-                if (f.msgNum !== undefined && isDuplicate(f.stationId, f.msgNum)) { return { kind: 'repeat' }; }
-                const sender = [noBars(f.name), f.stationId, noBars(f.grid || f.positionGrid), noBars(f.phone)].join('|');
-                return { kind: 'text', sender, message: f.text };
+                const stationId = f.stationId || preambleStationId;
+                if (!stationId) { return null; }
+                if (f.msgNum !== undefined && isDuplicate(stationId, f.msgNum)) {
+                    // a repeat isn't shown again, but its receipts still count
+                    return f.heard ? { kind: 'receipts', stationId, heard: f.heard } : null;
+                }
+                if (f.text === undefined) {
+                    return f.heard ? { kind: 'receipts', stationId, heard: f.heard } : null;
+                }
+                const sender = [noBars(f.name), stationId, noBars(f.grid || f.positionGrid), noBars(f.phone)].join('|');
+                return { kind: 'text', sender, message: f.text, stationId, msgNum: f.msgNum, heard: f.heard || [] };
             };
 
-            // One received 256-byte frame. Returns
-            //   { kind: 'text', sender, message }    a message to show
-            //   { kind: 'notice', message }          valid, but not something Ribbit shows yet
-            //   null                                 nothing to show (corrupt, empty or a repeat)
-            const decodeFrame = frame => {
-                if (frame[0] === 0x00) { return null; }
-
-                // 1. Ribbit v1 frames start with From-Call (0x01): read them as records.
-                if (frame[0] < 0x20) {
-                    const result = decodeRecords(frame);
-                    return result && (result.kind === 'text' || result.kind === 'notice') ? result : null;
-                }
-
-                // 2. Legacy text: "name|stationID|grid|phone&=message", zero padded.
-                //    Recognised by its shape: valid UTF-8 with exactly three "|"
-                //    before the first "&=". Split at that FIRST "&=" only, so a
-                //    message may contain "&=".
-                let end = frame.length;
-                while (end > 0 && frame[end - 1] === 0) { end--; }
-                const unpadded = frame.subarray(0, end);
-                let text = null;
-                try { text = new TextDecoder('utf-8', { fatal: true }).decode(unpadded); } catch (error) { }
-                if (text !== null) {
-                    const split = text.indexOf('&=');
-                    if (split >= 0 && text.slice(0, split).split('|').length === 4) {
-                        return { kind: 'text', sender: text.slice(0, split), message: text.slice(split + 2) };
-                    }
-                }
-
-                // 3. Other Rattlechan frames can start with any type number
-                //    (Signed is 0x20), so try records next.
-                const result = decodeRecords(frame);
-                if (result && (result.kind === 'text' || result.kind === 'notice')) { return result; }
-                if (result && result.kind === 'repeat') { return null; }
-
-                // 4. Neither: show the raw text, as earlier versions did.
-                return { kind: 'text', sender: '', message: new TextDecoder().decode(unpadded) };
+            return {
+                encodeMessage, textRoom, decodePayload, parseRecords, markSeen,
+                encodeStationId, decodeStationId, encodeGrid, decodeGrid,
+                isValidStationId, isValidGrid, isValidPhone, PAYLOAD_LIMIT, Malformed, Unsupported
             };
-
-            // Station IDs Ribbit accepts: the characters both Rattlechan and
-            // Opulent Voice can carry (spec section 6).
-            const isValidStationId = id => /^[A-Z0-9\/-]{1,9}$/.test(id);
-
-            return { decodeFrame, parseRecords, decodeStationId, decodeGrid, isValidStationId, Malformed, Unsupported };
         })();
     </script>
     <script type="text/javascript">
-        const UTF8ArrayToString = (heapOrArray, idx, maxBytesToRead) => {
-            var endIdx = idx + maxBytesToRead;
-            var endPtr = idx;
-            // TextDecoder needs to know the byte length in advance, it doesn't stop on
-            // null terminator by itself.  Also, use the length info to avoid running tiny
-            // strings through TextDecoder, since .subarray() allocates garbage.
-            // (As a tiny code save trick, compare endPtr against endIdx using a negation,
-            // so that undefined means Infinity)
-            while (heapOrArray[endPtr] && !(endPtr >= endIdx)) ++endPtr;
+        // ---- Ribbit's radio: ROBUSTO through the speaker and microphone ----
+        // The modem files in modem/ are Ahmet Inan's ROBUSTO modules and the
+        // audio code of his Rattlechan, used as they are (0BSD license; see
+        // modem/README.md). This block connects them to Ribbit's chat.
 
-            if (endPtr - idx > 16 && heapOrArray.buffer && UTF8Decoder) {
-                return UTF8Decoder.decode(heapOrArray.subarray(idx, endPtr));
+        // How Ribbit sends (spec/RIBBIT_PAYLOAD_V1.md, section 4)
+        const TRANSMIT_SECONDS = 3;       // the most robust mode that fits in this many seconds
+        const TRANSMIT_LEVEL_DB = -2.5;   // same average loudness as the modem before 1.0
+        const LEAD_SYMBOLS = 1;           // leading noise before a frame (0.14 s), as Rattlechan
+        // "Heard by" receipts (spec section 11)
+        const HEARD_WINDOW_MS = 30 * 60 * 1000;   // report messages heard in the last 30 minutes
+        const HEARD_REPEATS = 3;                  // in at most 3 of our own transmissions each
+
+        const modemLoaded = Promise.all([
+            import('./modem/receiver.js'),
+            import('./modem/transmitter.js'),
+            import('./modem/wasm.js')
+        ]);
+
+        // Our station's details, as saved in settings. Only what is valid is sent.
+        const ourStation = () => {
+            const db = window.localStorage;
+            const stationId = (db.getItem('callsign') || '').trim().toUpperCase();
+            const grid = (db.getItem('gridsquare') || '').trim();
+            const phone = (db.getItem('phone') || '').trim();
+            return {
+                stationId,
+                grid: RibbitPayload.isValidGrid(grid) ? grid : '',
+                phone: phone && RibbitPayload.isValidPhone(phone) ? phone.replace(/[ -]/g, '') : ''
+            };
+        };
+
+        // Message numbers: one counter per station, starting at a random
+        // value, so a reinstalled app doesn't reuse recent numbers (spec section 7).
+        const nextMessageNumber = () => {
+            const db = window.localStorage;
+            const saved = db.getItem('messageNumber');
+            const last = saved === null ? Math.floor(Math.random() * 65536) : Number(saved);
+            const next = (last + 1) % 65536;
+            db.setItem('messageNumber', String(next));
+            return next;
+        };
+
+        // Messages we heard, to report in our own transmissions
+        const heardLog = new Map();   // "STATIONID:number" -> { stationId, msgNum, time, sent }
+        const rememberHeard = (stationId, msgNum) => {
+            if (msgNum === undefined) { return; }
+            const key = `${stationId}:${msgNum}`;
+            if (!heardLog.has(key)) { heardLog.set(key, { stationId, msgNum, time: Date.now(), sent: 0 }); }
+        };
+        const receiptsToSend = () => {
+            const now = Date.now();
+            for (const [key, entry] of heardLog) {
+                if (now - entry.time > HEARD_WINDOW_MS || entry.sent >= HEARD_REPEATS) { heardLog.delete(key); }
             }
-            var str = '';
-            // If building with TextDecoder, we have already computed the string length
-            // above, so test loop end condition against that
-            while (idx < endPtr) {
-                var u0 = heapOrArray[idx++];
-                if (!(u0 & 0x80)) { str += String.fromCharCode(u0); continue; }
-                var u1 = heapOrArray[idx++] & 63;
-                if ((u0 & 0xE0) == 0xC0) { str += String.fromCharCode(((u0 & 31) << 6) | u1); continue; }
-                var u2 = heapOrArray[idx++] & 63;
-                if ((u0 & 0xF0) == 0xE0) {
-                    u0 = ((u0 & 15) << 12) | (u1 << 6) | u2;
-                } else {
-                    if ((u0 & 0xF8) != 0xF0) warnOnce('Invalid UTF-8 leading byte ' + ptrToString(u0) + ' encountered when deserializing a UTF-8 string in wasm memory to a JS string!');
-                    u0 = ((u0 & 7) << 18) | (u1 << 12) | (u2 << 6) | (heapOrArray[idx++] & 63);
-                }
+            return [...heardLog.values()].sort((a, b) => b.time - a.time);   // newest first
+        };
 
-                if (u0 < 0x10000) {
-                    str += String.fromCharCode(u0);
-                } else {
-                    var ch = u0 - 0x10000;
-                    str += String.fromCharCode(0xD800 | (ch >> 10), 0xDC00 | (ch & 0x3FF));
+        const showMessage = detail => document.dispatchEvent(new CustomEvent('receivemessage', { detail }));
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            const messagebox = document.getElementById('textarea');
+            const encodebutton = document.getElementById('encodebutton');
+            const charCount = document.getElementById('charCount');
+            const charCountAnnouncer = document.getElementById('charCountAnnouncer');
+
+            // ---- Character counter ----
+            // A message holds RibbitPayload.textRoom() bytes of text, less the
+            // grid square and phone number if they're sent. Plain letters are
+            // 1 byte; accented letters and emoji take 2 to 4.
+            const byteLength = text => new TextEncoder().encode(text).length;
+            let lastAnnounced = '';
+            const updateCharCount = () => {
+                const { grid, phone } = ourStation();
+                const left = RibbitPayload.textRoom({ grid, phone }) - byteLength(messagebox.value);
+                const tooLong = left < 0;
+                charCount.textContent = tooLong ? `${-left} too many to send` : `${left} characters left`;
+                charCount.classList.toggle('low', left >= 0 && left <= 20);
+                charCount.classList.toggle('over', tooLong);
+                messagebox.setAttribute('aria-invalid', tooLong ? 'true' : 'false');
+                encodebutton.setAttribute('aria-disabled', tooLong ? 'true' : 'false');
+                // Screen readers: speak only when crossing a threshold, not on every keystroke.
+                const level = tooLong ? 'over' : (left <= 20 ? 'low' : 'ok');
+                if (level !== lastAnnounced) {
+                    if (level === 'low') { charCountAnnouncer.textContent = `${left} characters left`; }
+                    if (level === 'over') { charCountAnnouncer.textContent = 'Message is too long to send'; }
+                    if (level === 'ok') { charCountAnnouncer.textContent = ''; }
+                    lastAnnounced = level;
                 }
+                return left;
+            };
+            messagebox.addEventListener('input', updateCharCount);
+            document.addEventListener('closeSettings', updateCharCount);   // grid or phone may have changed
+            updateCharCount();
+
+            // Open settings on first launch, or if the station ID is missing.
+            if (!window.localStorage.getItem('callsign')) { openSettings(); }
+
+            // ---- Load the modem ----
+            let listen, wake, encoderFor, play;
+            try {
+                const [receiver, transmitter, wasm] = await modemLoaded;
+                if (!wasm.simd) { setStatus('tooOld'); return; }
+                ({ listen } = receiver);
+                ({ wake, encoderFor, play } = transmitter);
+            } catch (error) {
+                console.error('Loading the modem failed:', error);
+                setStatus('startFailed');
+                return;
             }
-            return str;
-        };
-        const printCharBuffers = [null, [], []];
-        function assert(condition, text) {
-            if (!condition) {
-                abort('Assertion failed' + (text ? ': ' + text : ''));
-            }
-        }
-        const printChar = (stream, curr) => {
-            var buffer = printCharBuffers[stream];
-            assert(buffer);
-            if (curr === 0 || curr === 10) {
-                (stream === 1 ? out : err)(UTF8ArrayToString(buffer, 0));
-                buffer.length = 0;
-            } else {
-                buffer.push(curr);
-            }
-        };
-        const ___assert_fail = (condition, filename, line, func) => {
-            abort(`Assertion failed: ${UTF8ToString(condition)}, at: ` + [filename ? UTF8ToString(filename) : 'unknown filename', line, func ? UTF8ToString(func) : 'unknown function']);
-        };
-        const _abort = (message, file, line, column) => {
-            console.error(`abort: ${UTF8ToString(message)} at ${UTF8ToString(file)}:${line}:${column}`);
-        };
-        var _emscripten_asm_const_int = (code, sigPtr, argbuf) => {
-            return runEmAsmFunction(code, sigPtr, argbuf);
-        };
-        const _emscripten_memcpy_js = (dest, src, num) => {
-            HEAPU8.set(HEAPU8.subarray(src, src + num), dest);
-            return dest;
-        };
-        const _emscripten_resize_heap = (size) => {
-            return 0;
-        };
-        const _fd_close = (fd) => {
-            return 0;
-        };
-        const _fd_seek = (fd, offset_low, offset_high, whence, newOffset) => {
-            return 0;
-        };
-        const _fd_write = (fd, iov, iovcnt, pnum) => {
-            // hack to support printf in SYSCALLS_REQUIRE_FILESYSTEM=0
-            var num = 0;
-            for (var i = 0; i < iovcnt; i++) {
-                var ptr = HEAPU32[((iov) >> 2)];
-                var len = HEAPU32[(((iov) + (4)) >> 2)];
-                iov += 8;
-                for (var j = 0; j < len; j++) {
-                    printChar(fd, HEAPU8[ptr + j]);
-                }
-                num += len;
-            }
-            HEAPU32[((pnum) >> 2)] = num;
-            return 0;
-        };
-        var HEAP, HEAP8, HEAPU8, HEAP16, HEAPU16, HEAP32, HEAPU32, HEAPF32, HEAPF64;
-        function updateMemoryViews() {
-            var b = wasmMemory.buffer;
-            Module['HEAP8'] = HEAP8 = new Int8Array(b);
-            Module['HEAP16'] = HEAP16 = new Int16Array(b);
-            Module['HEAPU8'] = HEAPU8 = new Uint8Array(b);
-            Module['HEAPU16'] = HEAPU16 = new Uint16Array(b);
-            Module['HEAP32'] = HEAP32 = new Int32Array(b);
-            Module['HEAPU32'] = HEAPU32 = new Uint32Array(b);
-            Module['HEAPF32'] = HEAPF32 = new Float32Array(b);
-            Module['HEAPF64'] = HEAPF64 = new Float64Array(b);
-        }
-        var Module = typeof Module != 'undefined' ? Module : {};
-        const out = Module['print'] || console.log.bind(console);
-        const err = Module['printErr'] || console.error.bind(console);
-        var wasmMemory;
-        var wasmExports;
-        // copied out of the generated enscripten glue code
-        const ASM_CONSTS = {
-            70060: ($0) => { encoderCreated($0); },
-            70084: ($0) => { decoderCreated($0); },
-            70108: ($0) => { mainCalled($0); },
-            70128: ($0) => { fetchDecoded($0); },
-            70150: () => { initEncoded(); },
-            70167: ($0) => { readEncoded($0); }
-        };
-        var readEmAsmArgsArray = [];
-        const readEmAsmArgs = (sigPtr, buf) => {
-            // Nobody should have mutated _readEmAsmArgsArray underneath us to be something else than an array.
-            assert(Array.isArray(readEmAsmArgsArray));
-            // The input buffer is allocated on the stack, so it must be stack-aligned.
-            assert(buf % 16 == 0);
-            readEmAsmArgsArray.length = 0;
-            var ch;
-            // Most arguments are i32s, so shift the buffer pointer so it is a plain
-            // index into HEAP32.
-            while (ch = HEAPU8[sigPtr++]) {
-                var chr = String.fromCharCode(ch);
-                var validChars = ['d', 'f', 'i', 'p'];
-                assert(validChars.includes(chr), `Invalid character ${ch}("${chr}") in readEmAsmArgs! Use only [${validChars}], and do not specify "v" for void return argument.`);
-                // Floats are always passed as doubles, so all types except for 'i'
-                // are 8 bytes and require alignment.
-                var wide = (ch != 105);
-                wide &= (ch != 112);
-                buf += wide && (buf % 8) ? 4 : 0;
-                readEmAsmArgsArray.push(
-                    // Special case for pointers under wasm64 or CAN_ADDRESS_2GB mode.
-                    ch == 112 ? HEAPU32[((buf) >> 2)] :
-                        ch == 105 ?
-                            HEAP32[((buf) >> 2)] :
-                            HEAPF64[((buf) >> 3)]
-                );
-                buf += wide ? 8 : 4;
-            }
-            return readEmAsmArgsArray;
-        };
-        var runEmAsmFunction = (code, sigPtr, argbuf) => {
-            var args = readEmAsmArgs(sigPtr, argbuf);
-            assert(ASM_CONSTS.hasOwnProperty(code), `No EM_ASM constant found at address ${code}.  The loaded WebAssembly file is likely out of sync with the generated JavaScript.`);
-            return ASM_CONSTS[code].apply(null, args);
-        };
-        var wasmImports = {
-            /** @export */
-            __assert_fail: ___assert_fail,
-            /** @export */
-            abort: _abort,
-            /** @export */
-            emscripten_asm_const_int: _emscripten_asm_const_int,
-            /** @export */
-            emscripten_memcpy_js: _emscripten_memcpy_js,
-            /** @export */
-            emscripten_resize_heap: _emscripten_resize_heap,
-            /** @export */
-            fd_close: _fd_close,
-            /** @export */
-            fd_seek: _fd_seek,
-            /** @export */
-            fd_write: _fd_write,
-        };
-        let loadPromise = new Promise((resolve, reject) => {
-            fetch('./ribbit.wasm', { credentials: 'same-origin' }).then((response) => {
-                if (!response['ok']) {
-                    throw `failed to load wasm binary file at '${binaryFile}'`;
-                }
-                return response['arrayBuffer']();
-            }).then(binary => {
-                WebAssembly.instantiate(binary, { 'env': wasmImports, 'wasi_snapshot_preview1': wasmImports }).then((result) => {
-                    wasmExports = result.instance.exports;
-                    wasmMemory = wasmExports['memory'];
-                    updateMemoryViews();
-                    resolve({ wasmExports: wasmExports, wasmMemory: wasmMemory });
-                });
-            }).catch(err => reject(err));
-        });
-        const mediaConstraints = {
-            audio: {
-                echoCancellation: false,
-                noiseSuppression: false,
-                autoGainControl: false
-            },
-            video: false
-        };
-        loadPromise.then(moduleInstance => {
-            const { wasmExports, wasmMemory } = moduleInstance;
-            const init = () => {
-                const _buffer = wasmMemory.buffer;
-                // the array used to feed the decoder
-                const FEED_POINTER = wasmExports['feed_pointer']();
-                const FEED_LENGTH = wasmExports['feed_length']() * Float32Array.BYTES_PER_ELEMENT;
-                const _feed = new Float32Array(_buffer, FEED_POINTER, FEED_LENGTH);
-                // bytes decoded by decoder
-                const PAYLOAD_POINTER = wasmExports['payload_pointer']();
-                const PAYLOAD_LENGTH = wasmExports['payload_length']() * Uint8Array.BYTES_PER_ELEMENT;
-                const _payload = new Uint8Array(_buffer, PAYLOAD_POINTER, PAYLOAD_LENGTH);
-                // bytes to send to the encoder
-                const MESSAGE_POINTER = wasmExports['message_pointer']();
-                const MESSAGE_LENGTH = wasmExports['message_length']() * Uint8Array.BYTES_PER_ELEMENT;
-                const _message = new Uint8Array(_buffer, MESSAGE_POINTER, MESSAGE_LENGTH);
-                // audio signal from the encoder
-                const SIGNAL_POINTER = wasmExports['signal_pointer']();
-                const SIGNAL_LENGTH = wasmExports['signal_length']() * Float32Array.BYTES_PER_ELEMENT;
-                const _signalbuffer = new Float32Array(_buffer, SIGNAL_POINTER, SIGNAL_LENGTH);
-                // required in a browser since google decided that nobody
-                // should enable audio on a web page until the user
-                // has interacted with it in some way.
-                // ignore self transmission
-                var listen = true;
-                // text to convert
-                const messagebox = document.getElementById("textarea");
-                const resizeviewport = () => {
-                    // For the rare legacy browsers that don't support it
-                    if (!window.visualViewport) {
-                        return;
-                    }
-                    const { height } = window.visualViewport;
-                    const h = height;
-                    setTimeout(() => {
-                        // console.log(window.visualViewport, h);
-                    }, 250);
-                };
-                window.addEventListener('resize', resizeviewport);
-                messagebox.onfocus = resizeviewport;
-                messagebox.onblur = resizeviewport;
-                // The station header that goes in front of every message, in
-                // the legacy format: "name|stationID|gridsquare|phone&=".
-                // Ribbit no longer has a name, so that field is always empty;
-                // older apps still read it. Missing values are sent as empty
-                // fields, never as "null". The phone number is optional: if
-                // it's blank, no number goes out.
-                const buildHeader = () => {
-                    const db = window.localStorage;
-                    const name = '';
-                    const callsign = db.getItem('callsign') || '';
-                    const gridsquare = db.getItem('gridsquare') || '';
-                    const phone = (db.getItem('phone') || '').trim();
-                    return `${name}|${callsign}|${gridsquare}|${phone}&=`;
-                };
 
-                // A transmission holds MESSAGE_LENGTH bytes, header included.
-                // Plain letters are 1 byte; accented letters and emoji take 2 to 4.
-                const byteLength = text => new TextEncoder().encode(text).length;
-                const charCount = document.getElementById('charCount');
-                const charCountAnnouncer = document.getElementById('charCountAnnouncer');
-                let lastAnnounced = '';
+            // ---- Receiving ----
+            let radio = null;          // the listening microphone: { context, stop, ... }
+            let transmitting = false;
 
-                const updateCharCount = () => {
-                    const left = MESSAGE_LENGTH - byteLength(buildHeader()) - byteLength(messagebox.value);
-                    const tooLong = left < 0;
-                    charCount.textContent = tooLong
-                        ? `${-left} too many to send`
-                        : `${left} characters left`;
-                    charCount.classList.toggle('low', left >= 0 && left <= 20);
-                    charCount.classList.toggle('over', tooLong);
-                    messagebox.setAttribute('aria-invalid', tooLong ? 'true' : 'false');
-                    encodebutton.setAttribute('aria-disabled', tooLong ? 'true' : 'false');
+            const showListeningState = () => {
+                if (transmitting || !radio) { return; }   // transmitting has priority
+                setStatus(radio.context.state === 'running' ? 'listening' : 'tapToListen');
+            };
 
-                    // Screen readers: speak only when crossing a threshold,
-                    // not on every keystroke.
-                    const level = tooLong ? 'over' : (left <= 20 ? 'low' : 'ok');
-                    if (level !== lastAnnounced) {
-                        if (level === 'low') { charCountAnnouncer.textContent = `${left} characters left`; }
-                        if (level === 'over') { charCountAnnouncer.textContent = 'Message is too long to send'; }
-                        if (level === 'ok') { charCountAnnouncer.textContent = ''; }
-                        lastAnnounced = level;
-                    }
-                    return left;
-                };
-                messagebox.addEventListener('input', updateCharCount);
-                // The header changes when settings are saved
-                document.addEventListener('closeSettings', updateCharCount);
-                // button to trigger encoding
-                const encodebutton = document.getElementById("encodebutton");
-                const encodemessage = () => {
-                    // don't send a blank message.
-                    if (messagebox.value.length < 1) {
-                        console.log('no message to send');
-                        return;
-                    }
-                    // don't send a message that won't fit; it would be cut off.
-                    if (updateCharCount() < 0) {
-                        messagebox.focus();
-                        return;
-                    }
-                    // don't send a message while transmitting.
-                    if (!listen) { return; }
-                    const db = window.localStorage;
-                    if (!db) {
-                        console.error('Local Storage is not available.');
-                        return;
-                    }
-                    const header = buildHeader();
-                    const str = `${header}${messagebox.value}`;
-
-                    let encoding = new TextEncoder().encode(str);
-                    console.log("encoded:", str);
-                    // Show our own message in the chat. Take the parts directly,
-                    // not by splitting at "&=", which the message itself may contain.
-                    const event = new CustomEvent('receivemessage', {
-                        detail: {
-                            save: true,
-                            type: 'text',
-                            sender: header.slice(0, -2),   // without the closing "&="
-                            message: messagebox.value,
-                            timestamp: new Date().toUTCString()
-                        }
-                    });
-                    setTimeout(() => {
-                        document.dispatchEvent(event);
-                    }, 1600);
-
-                    for (let i = 0; i < MESSAGE_LENGTH; i++) {
-                        _message[i] = encoding[i];
-                    }
-                    wasmExports['initEncoder']();
-                    console.log("encoding message:", wasmExports['initEncoder'] === undefined ? "failed" : "success");
-                    // clear message box for next message.
-                    messagebox.value = "";
-                    updateCharCount();
-                }
-                var tx_context;
-                var savewavfile = false;
-                encodebutton.onclick = () => {
-                    // Browsers only allow audio to start from a tap, so the
-                    // audio output is created (or woken up) here, on the same
-                    // tap that sends the message.
-                    tx_context = tx_context || new AudioContext({ sampleRate: 8000 });
-                    if (tx_context.state === 'suspended') {
-                        tx_context.resume();
-                    }
-                    encodemessage();
-                };
-                // show the starting count
-                updateCharCount();
-                const savewav = document.getElementById("savewav");
-                const saveToWav = () => {
-                    savewavfile = true;
-                    tx_context = tx_context || new AudioContext({ sampleRate: 8000 });
-                    const str = messagebox.value;
-                    let encoding = new TextEncoder().encode(str);
-                    console.log("encoded:", encoding);
-                    for (let i = 0; i < MESSAGE_LENGTH; i++) {
-                        _message[i] = encoding[i];
-                    }
-                    wasmExports['initEncoder']();
-                    console.log("encoding message:", wasmExports['initEncoder'] === undefined ? "failed" : "success");
-                }
-                savewav.onclick = saveToWav;
-
-                // ---- Receiving: listen on the chosen microphone ----
-                // The saved choice is a device ID from the browser, or '' for
-                // the phone's default microphone. ("Default" is from older versions.)
-                const savedMicrophone = () => {
-                    const saved = window.localStorage.getItem('microphone') || '';
-                    return saved === 'Default' ? '' : saved;
-                };
-                let rx_context = null;   // audio processing for the microphone
-                let rx_stream = null;    // the microphone itself
-
-                // Some browsers keep audio paused until the person taps
-                // the screen. If so, say so, and start on the first tap.
-                const showListeningState = () => {
-                    if (!listen || !rx_context) { return; }  // transmitting has priority
-                    setStatus(rx_context.state === 'running' ? 'listening' : 'tapToListen');
-                };
-                const resumeListening = () => {
-                    if (rx_context && rx_context.state === 'suspended') {
-                        rx_context.resume();
-                    }
-                };
-                document.addEventListener('pointerdown', resumeListening);
-                document.addEventListener('keydown', resumeListening);
-
-                const stopListening = () => {
-                    if (rx_stream) { rx_stream.getTracks().forEach(track => track.stop()); }
-                    if (rx_context) { rx_context.close(); }
-                    rx_stream = null;
-                    rx_context = null;
-                };
-
-                // ---- Getting microphone audio to the decoder at 8000 samples/s ----
-                // The decoder takes exactly feed_length() samples per digestFeed().
-                const DECODER_RATE = 8000;
-                const decoderBlock = new Float32Array(wasmExports['feed_length']());
-                let decoderBlockCount = 0;
-                const feedDecoder = samples => {
-                    for (let i = 0; i < samples.length; i++) {
-                        decoderBlock[decoderBlockCount++] = listen ? samples[i] : 0;
-                        if (decoderBlockCount === decoderBlock.length) {
-                            _feed.set(decoderBlock);
-                            wasmExports['digestFeed']();
-                            decoderBlockCount = 0;
-                        }
-                    }
-                };
-
-                // Converts audio from the microphone's own sample rate down to
-                // DECODER_RATE. Only needed in browsers (like Firefox) that won't
-                // connect a microphone to an 8000 samples/s audio context.
-                // A windowed-sinc low-pass filter, evaluated at each output time:
-                // it passes Ribbit's band (up to about 2500 Hz) and blocks
-                // everything from 5500 Hz up, which is what would fold back into
-                // that band at 8000 samples/s.
-                class Resampler {
-                    constructor(inputRate, outputRate = DECODER_RATE) {
-                        const cutoff = outputRate / 2;           // 4000 Hz
-                        const transition = 3000;                 // 2500 to 5500 Hz
-                        this.half = Math.ceil(2.75 * inputRate / transition);
-                        this.taps = 2 * this.half;
-                        this.step = inputRate / outputRate;      // input samples per output sample
-                        // Filter coefficients for PHASES fractional positions
-                        this.phases = 256;
-                        this.table = [];
-                        for (let p = 0; p <= this.phases; p++) {
-                            const fraction = p / this.phases;
-                            const row = new Float32Array(this.taps);
-                            let sum = 0;
-                            for (let j = 0; j < this.taps; j++) {
-                                const t = j - this.half + 1 - fraction;  // input samples from the output time
-                                const x = 2 * cutoff / inputRate * t;
-                                const sinc = x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x);
-                                const w = (t + this.half) / this.taps;   // Blackman window over the kernel
-                                const blackman = 0.42 - 0.5 * Math.cos(2 * Math.PI * w) + 0.08 * Math.cos(4 * Math.PI * w);
-                                row[j] = sinc * blackman;
-                                sum += row[j];
-                            }
-                            for (let j = 0; j < this.taps; j++) { row[j] /= sum; }  // unity gain
-                            this.table.push(row);
-                        }
-                        this.history = new Float32Array(this.taps);
-                        this.position = this.half;  // next output time, in samples of history + input
-                    }
-
-                    process(input) {
-                        const buffer = new Float32Array(this.history.length + input.length);
-                        buffer.set(this.history);
-                        buffer.set(input, this.history.length);
-                        const output = [];
-                        while (this.position + this.half < buffer.length) {
-                            const whole = Math.floor(this.position);
-                            const row = this.table[Math.round((this.position - whole) * this.phases)];
-                            let sum = 0;
-                            for (let j = 0; j < this.taps; j++) {
-                                sum += buffer[whole - this.half + 1 + j] * row[j];
-                            }
-                            output.push(sum);
-                            this.position += this.step;
-                        }
-                        // keep the last `taps` samples for the next block
-                        this.history = buffer.slice(buffer.length - this.taps);
-                        this.position -= buffer.length - this.taps;
-                        return output;
-                    }
-                }
-
-                // Connect the microphone. First try an 8000 samples/s context,
-                // where the browser converts the rate itself (Chrome, Safari).
-                // If the browser refuses (Firefox), use the microphone's own rate
-                // and convert with the Resampler.
-                const connectMicrophone = stream => {
-                    let context = new AudioContext({ sampleRate: DECODER_RATE });
-                    let resampler = null;
-                    let source;
-                    try {
-                        source = context.createMediaStreamSource(stream);
-                    } catch (error) {
-                        context.close();
-                        context = new AudioContext();
-                        source = context.createMediaStreamSource(stream);
-                        resampler = new Resampler(context.sampleRate);
-                        console.log(`Microphone at ${context.sampleRate} samples/s; converting to ${DECODER_RATE}.`);
-                    }
-                    return { context, source, resampler };
-                };
-
-                const startListening = deviceId => {
-                    stopListening();
-                    const audio = { ...mediaConstraints.audio };
-                    if (deviceId) { audio.deviceId = { exact: deviceId }; }
-                    return navigator.mediaDevices.getUserMedia({ audio, video: false }).then(stream => {
-                        rx_stream = stream;
-                        const { context, source, resampler } = connectMicrophone(stream);
-                        rx_context = context;
-                        const processor = rx_context.createScriptProcessor(2048, 1, 1);
-                        source.connect(processor);
-                        processor.connect(rx_context.destination);
-                        decoderBlockCount = 0;
-                        // process audio
-                        processor.onaudioprocess = (audio) => {
-                            const input = audio.inputBuffer.getChannelData(0);
-                            feedDecoder(resampler ? resampler.process(input) : input);
-                        }
-                        rx_context.onstatechange = showListeningState;
-                        showListeningState();
-                        // Device names are only available once the
-                        // microphone is allowed, so fill the menu now.
-                        fillMicrophoneMenu();
-                    }).catch(error => {
-                        // The chosen microphone is gone (unplugged)? Use the default.
-                        const deviceMissing = error.name === 'OverconstrainedError' || error.name === 'NotFoundError';
-                        if (deviceId && deviceMissing) {
-                            console.warn('Chosen microphone not found; using the default.', error);
-                            return startListening('');
-                        }
-                        console.error('Microphone not available:', error);
-                        // Only a refused permission means "blocked"; anything else
-                        // (like an audio setup the browser won't do) is a different problem.
-                        const permissionRefused = error.name === 'NotAllowedError' || error.name === 'SecurityError';
-                        setStatus(permissionRefused ? 'micBlocked' : 'micFailed');
-                    });
-                };
-
-                // ---- The Microphone menu in settings ----
-                const fillMicrophoneMenu = () => {
-                    const menu = document.getElementById('microphone');
-                    return navigator.mediaDevices.enumerateDevices().then(devices => {
-                        const microphones = devices.filter(d => d.kind === 'audioinput'
-                            // Chrome adds "default" and "communications" entries
-                            // that repeat a real device; our first option covers default.
-                            && d.deviceId !== 'default' && d.deviceId !== 'communications');
-                        menu.replaceChildren(new Option('Phone default', ''));
-                        microphones.forEach((mic, index) => {
-                            menu.add(new Option(mic.label || `Microphone ${index + 1}`, mic.deviceId));
-                        });
-                        menu.value = savedMicrophone();
-                        if (menu.selectedIndex === -1) { menu.value = ''; }  // saved one is unplugged
-                    });
-                };
-                // Plugging in or removing a USB audio interface updates the menu
-                navigator.mediaDevices.addEventListener('devicechange', fillMicrophoneMenu);
-                // Saving settings with a different microphone switches to it
-                document.addEventListener('microphoneChanged', () => startListening(savedMicrophone()));
-
-                startListening(savedMicrophone());
-                window.initEncoded = () => {
-                    wasmExports['readEncoder']();
-                };
-                window.readEncoded = e => {
-                    const signal = tx_context.createBuffer(1, e, 8000);
-                    const bufferSouce = tx_context.createBufferSource();
-                    // Fill in the samples BEFORE giving the buffer to the player.
-                    // Firefox copies the buffer at that moment, so samples written
-                    // afterward are never heard (Chrome doesn't care).
-                    signal.copyToChannel(_signalbuffer.slice(0, e), 0);
-                    bufferSouce.buffer = signal;
-                    listen = false;
-                    if (savewavfile) {
-                        savewavfile = false;
-                        const wav = audioBufferToWav(bufferSouce.buffer);
-                        const url = window.URL.createObjectURL(new Blob([wav], { 'type': 'audio/wav;' }));
-                        const link = document.createElement('a');
-                        link.href = url;
-                        link.setAttribute('download', 'audio.wav'); //or any other extension
-                        document.body.appendChild(link);
-                        link.click();
-                        setTimeout(() => {
-                            revokeObjectURL(url);
-                        }, 3000);
-                        return;
-                    }
-                    console.log(e, tx_context, signal, bufferSouce);
-                    bufferSouce.connect(tx_context.destination);
-                    setStatus('transmitting');
-                    bufferSouce.start();
-                    bufferSouce.onended = () => {
-                        listen = true;
-                        setStatus('listening');
-                    };
-                };
-                window.fetchDecoded = result => {
+            // A frame arrived: show its message, and any receipts for ours.
+            const receiveFrame = ({ callSign, payload }) => {
+                const decoded = RibbitPayload.decodePayload(payload, callSign);
+                console.log('decoded:', decoded);
+                if (!decoded) { return; }
+                if (decoded.kind === 'notice') {
                     setStatus('received');
-                    // copy the frame out of the decoder's memory before reading it
-                    const decoded = RibbitPayload.decodeFrame(new Uint8Array(_payload));
-                    console.log('decoded:', decoded);
-                    if (!decoded) { return; }
-                    const event = new CustomEvent('receivemessage', {
-                        detail: decoded.kind === 'notice'
-                            ? { save: false, type: 'alert', message: decoded.message, timestamp: new Date().toUTCString() }
-                            : { save: true, type: 'text', sender: decoded.sender, message: decoded.message, timestamp: new Date().toUTCString() }
-                    });
-                    document.dispatchEvent(event);
-                }
-                window.encoderCreated = () => { console.log('Encoder Created!'); };
-                window.decoderCreated = () => { console.log('Decoder Created!'); };
-                window.mainCalled = () => { console.log('Initalization Complete!'); };
-                // check if we should open the settings panel
-                // the localStorage has fields for callsign (the station ID),
-                // gridsquare, and phone. Only the station ID is required.
-                const db = window.localStorage;
-                if (!db) {
-                    console.error('Local Storage is not available.');
+                    showMessage({ save: false, type: 'alert', message: decoded.message, timestamp: new Date().toUTCString() });
                     return;
                 }
-                // Open settings on first launch, or if the station ID is missing.
-                if (!db.getItem('callsign')) {
-                    openSettings();
+                const ours = ourStation().stationId;
+                for (const [stationId, msgNum] of decoded.heard) {
+                    if (stationId === ours) {
+                        document.dispatchEvent(new CustomEvent('heardby', {
+                            detail: { ref: `${stationId}:${msgNum}`, by: decoded.stationId }
+                        }));
+                    }
                 }
-            }
-            init();
+                if (decoded.kind !== 'text') { return; }
+                rememberHeard(decoded.stationId, decoded.msgNum);
+                setStatus('received');
+                showMessage({ save: true, type: 'text', sender: decoded.sender, message: decoded.message, timestamp: new Date().toUTCString() });
+            };
 
-            wasmExports['main']();
-        }).catch(error => {
-            console.error(error);
-            setStatus('startFailed');
-        }).finally(() => {
+            const onReport = report => {
+                for (const event of report.events) {
+                    if (event.type === 'frame') { receiveFrame(event); }
+                }
+            };
+
+            // The saved choice is a device ID from the browser, or '' for the
+            // phone's default microphone. ("Default" is from older versions.)
+            const savedMicrophone = () => {
+                const saved = window.localStorage.getItem('microphone') || '';
+                return saved === 'Default' ? '' : saved;
+            };
+
+            const stopListening = () => {
+                if (radio) { radio.stop(); }
+                radio = null;
+            };
+
+            const startListening = async deviceId => {
+                stopListening();
+                try {
+                    radio = await listen({
+                        deviceId: deviceId || null,
+                        onReport,
+                        // iPhones end the microphone when the app goes to the background
+                        onEnded: () => { radio = null; setStatus('tapToListen'); }
+                    });
+                    radio.context.onstatechange = showListeningState;
+                    showListeningState();
+                    fillMicrophoneMenu();   // device names appear once the microphone is allowed
+                } catch (error) {
+                    // The chosen microphone is gone (unplugged)? Use the default.
+                    const deviceMissing = error.name === 'OverconstrainedError' || error.name === 'NotFoundError';
+                    if (deviceId && deviceMissing) {
+                        console.warn('Chosen microphone not found; using the default.', error);
+                        return startListening('');
+                    }
+                    console.error('Microphone not available:', error);
+                    // Only a refused permission means "blocked"; anything else
+                    // (like an audio setup the browser won't do) is a different problem.
+                    const permissionRefused = error.name === 'NotAllowedError' || error.name === 'SecurityError';
+                    setStatus(permissionRefused ? 'micBlocked' : 'micFailed');
+                }
+            };
+
+            // Browsers keep audio paused until the person taps the screen, and
+            // iPhones stop the microphone in the background: start or resume on a tap.
+            const resumeListening = () => {
+                if (!radio) {
+                    if (currentStationState === 'tapToListen') { startListening(savedMicrophone()); }
+                    return;
+                }
+                if (radio.context.state === 'suspended') { radio.context.resume().catch(() => { }); }
+            };
+            document.addEventListener('pointerdown', resumeListening);
+            document.addEventListener('keydown', resumeListening);
+
+            // ---- The Microphone menu in settings ----
+            const fillMicrophoneMenu = () => {
+                const menu = document.getElementById('microphone');
+                return navigator.mediaDevices.enumerateDevices().then(devices => {
+                    const microphones = devices.filter(d => d.kind === 'audioinput'
+                        // Chrome adds "default" and "communications" entries
+                        // that repeat a real device; our first option covers default.
+                        && d.deviceId !== 'default' && d.deviceId !== 'communications');
+                    menu.replaceChildren(new Option('Phone default', ''));
+                    microphones.forEach((mic, index) => {
+                        menu.add(new Option(mic.label || `Microphone ${index + 1}`, mic.deviceId));
+                    });
+                    menu.value = savedMicrophone();
+                    if (menu.selectedIndex === -1) { menu.value = ''; }  // saved one is unplugged
+                });
+            };
+            // Plugging in or removing a USB audio interface updates the menu
+            navigator.mediaDevices.addEventListener('devicechange', fillMicrophoneMenu);
+            // Saving settings with a different microphone switches to it
+            document.addEventListener('microphoneChanged', () => startListening(savedMicrophone()));
+
+            startListening(savedMicrophone());
+
+            // ---- Sending ----
+            // Build the payload (two steps: pick the mode, then fill its spare
+            // room with receipts), turn it into audio, and play it.
+            const transmit = async context => {
+                const { stationId, grid, phone } = ourStation();
+                const text = messagebox.value;
+                transmitting = true;
+                try {
+                    const encoder = await encoderFor(context.sampleRate);
+                    const msgNum = nextMessageNumber();
+                    const core = RibbitPayload.encodeMessage({ msgNum, text, grid, phone });
+                    const mode = encoder.pickMode(core.bytes.length, TRANSMIT_SECONDS);
+                    if (mode === null) { throw new RangeError(`no mode carries ${core.bytes.length} bytes`); }
+                    const capacity = encoder.modeInfo(mode).payload;
+                    const receipts = receiptsToSend();
+                    const { bytes, heardSent } = RibbitPayload.encodeMessage({
+                        msgNum, text, grid, phone, capacity,
+                        heard: receipts.map(entry => [entry.stationId, entry.msgNum])
+                    });
+                    receipts.slice(0, heardSent).forEach(entry => { entry.sent += 1; });
+                    const samples = encoder.encode(bytes, { mode, callSign: stationId, lead: LEAD_SYMBOLS });
+                    // If the microphone hears our own frame, don't show it twice.
+                    RibbitPayload.markSeen(stationId, msgNum);
+                    showMessage({
+                        save: true, type: 'text', sender: `|${stationId}|${grid}|${phone}`, message: text,
+                        ref: `${stationId}:${msgNum}`, timestamp: new Date().toUTCString()
+                    });
+                    messagebox.value = '';
+                    updateCharCount();
+                    console.log(`sending message ${msgNum}: ${bytes.length} bytes, mode ${mode}, ${heardSent} receipts`);
+                    setStatus('transmitting');
+                    await play(context, samples, TRANSMIT_LEVEL_DB).done;
+                } catch (error) {
+                    console.error('Sending failed:', error);
+                    setStatus('sendFailed');
+                    return;
+                } finally {
+                    transmitting = false;
+                }
+                showListeningState();
+            };
+
+            encodebutton.onclick = () => {
+                if (messagebox.value.length < 1) { return; }                   // nothing to send
+                if (updateCharCount() < 0) { messagebox.focus(); return; }     // too long: it wouldn't fit
+                if (transmitting) { return; }
+                if (!RibbitPayload.isValidStationId(ourStation().stationId)) { openSettings(); return; }
+                // Browsers only allow audio to start from a tap, and iPhones
+                // only until the first await: wake the audio output right here.
+                const context = wake(radio && radio.context);
+                transmit(context);
+            };
+
+            // ---- Saving a message as a WAV file (for testing; the button is hidden) ----
+            document.getElementById('savewav').onclick = async () => {
+                const rate = 48000;
+                const encoder = await encoderFor(rate);
+                const { stationId, grid, phone } = ourStation();
+                const { bytes } = RibbitPayload.encodeMessage({ msgNum: 0, text: messagebox.value, grid, phone });
+                const samples = encoder.encode(bytes, { seconds: TRANSMIT_SECONDS, callSign: stationId || 'N0CALL' });
+                const buffer = new AudioBuffer({ length: samples.length, numberOfChannels: 1, sampleRate: rate });
+                buffer.copyToChannel(samples, 0);
+                const url = URL.createObjectURL(new Blob([audioBufferToWav(buffer)], { type: 'audio/wav' }));
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'ribbit.wav';
+                document.body.appendChild(link);
+                link.click();
+                setTimeout(() => { URL.revokeObjectURL(url); link.remove(); }, 3000);
+            };
+
             console.log('Ribbit is ready!');
         });
+
         if ('serviceWorker' in navigator) {
             // A new release has arrived when a new service worker takes over a
             // page that already had one. (On a first visit there is no old one,
@@ -1398,7 +1125,7 @@
         <!-- App version follows the over-the-air format (spec/RIBBIT_PAYLOAD_V1.md):
              0.9.x reads Payload v1 but still sends the legacy format;
              1.0.0 is the first version that sends Payload v1. -->
-        <b>Ribbit</b><i style="padding: 0vh 1vw;">v0.9.1</i>
+        <b>Ribbit</b><i style="padding: 0vh 1vw;">v1.0.0</i>
         <div id="modeTitle"> CHAT
             <button id="menuButton" class="iconButton" onclick="toggleSettings();"
                 aria-label="Open settings" aria-expanded="false" aria-controls="settings">
@@ -2160,10 +1887,25 @@
             };
             console.log('request:', request);
         });
+        // A receipt arrived: station `by` heard our message `ref` ("ID:number").
+        // Shown as "Heard by W6ORI, AB3E" under the message. No receipt doesn't
+        // mean nobody heard it, only that nobody who did has transmitted since.
+        document.addEventListener('heardby', e => {
+            const { ref, by } = e.detail;
+            const message = [...document.querySelectorAll('#chat .message')].find(m => m.dataset.ref === ref);
+            if (!message) { return; }
+            const line = message.querySelector('.heardBy');
+            const stations = line.dataset.stations ? line.dataset.stations.split(',') : [];
+            if (stations.includes(by)) { return; }
+            stations.push(by);
+            line.dataset.stations = stations.join(',');
+            line.textContent = `Heard by ${stations.join(', ')}`;
+            line.hidden = false;
+        });
         document.addEventListener('receivemessage', e => {
             console.log('received message: ', e);
             // collect data for message
-            const { save, type, sender, message, timestamp } = e.detail;
+            const { save, type, sender, message, timestamp, ref } = e.detail;
 
             console.log('save:', sender);
             console.log('type:', type);
@@ -2230,6 +1972,15 @@
             } else {
                 newMessage.classList.add('rx');
             }
+            // Our own messages sent this session can collect "Heard by"
+            // receipts (spec section 11). Hidden until the first one arrives.
+            if (ref) {
+                newMessage.dataset.ref = ref;
+                const heardBy = document.createElement('p');
+                heardBy.classList.add('heardBy');
+                heardBy.hidden = true;
+                newMessage.appendChild(heardBy);
+            }
 
 
             // populate message element
@@ -2240,16 +1991,17 @@
                 if (gridsquare.length > 0) { label += ` @${gridsquare}`; }
                 if (phone.length > 0) { label += ` ${phone}`; }
                 nameElement.innerText = label;
+                // Each station's color comes from its first three characters.
+                // A shorter station ID uses the characters it has.
                 const callsignToColor = cs => {
-                    console.log('callsign:', cs);
-                    const a = (cs.charCodeAt(0) * 11) + (cs.charCodeAt(1) * 7) + (cs.charCodeAt(2) * 3);
+                    const code = i => i < cs.length ? cs.charCodeAt(i) : 0;
+                    const a = (code(0) * 11) + (code(1) * 7) + (code(2) * 3);
                     const h = a % 360;
                     const color = `hsl(${h}, 50%, 80%)`;
                     return color;
                 }
                 if (callsign) {
                     const color = callsignToColor(callsign);
-                    console.log('setting color', color);
                     nameElement.style.background = color;
                     messageElement.style.background = color;
                 }

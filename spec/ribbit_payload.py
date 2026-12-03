@@ -4,10 +4,14 @@ Written from the Rattlechan v0 draft spec (SPEC.md, 2026-11-17) plus the
 Ribbit additions in RIBBIT_PAYLOAD_V1.md. Readability first: this is the
 executable form of the spec, not production code.
 
-Type numbers marked PROVISIONAL are not yet reserved by Rattlechan.
+Ribbit 1.0 sends this payload over the ROBUSTO modem, whose preamble carries
+the station ID, so a Ribbit payload has no From-Call of its own. ROBUSTO
+pads each payload with zeros to the size of the mode it picked.
+
+Type numbers marked PROVISIONAL are not formally reserved by Rattlechan.
 """
 
-FRAME_LENGTH = 256          # Ribbit's modem always carries 256 bytes
+PAYLOAD_LIMIT = 256         # Ribbit's cap on a message (everything but Heard)
 
 # Rattlechan v0 types used by Ribbit
 FROM_CALL = 0x01            # prefix: station ID, 6 bytes base-40
@@ -175,35 +179,50 @@ def heard_entry(station_id, msg_num):
 
 
 # ---------------------------------------------------------------- a message
-def encode_message(station_id, msg_num, text, grid=None, phone=None,
-                   heard=()):
-    """One Ribbit v1 message, zero-padded to the 256-byte frame.
+def phone_record(phone):
+    """Up to 15 digits (the international E.164 limit), with an optional
+    leading +; spaces and dashes are dropped."""
+    digits = phone.replace(" ", "").replace("-", "")
+    number = digits[1:] if digits.startswith("+") else digits
+    if not (number.isdigit() and 1 <= len(number) <= 15):
+        raise ValueError("phone must be 1 to 15 digits with an optional leading +")
+    return record(PHONE, digits.encode("ascii"))
 
-    heard: (station ID, message number) pairs, most recent first. Entries
-    only fill space the text left; they never shorten the text."""
-    children = fixed(MSG_NUM, msg_num.to_bytes(2, "little"))
-    children += record(TEXT_UTF8, text.encode("utf-8"))
+
+def encode_message(msg_num, text, grid=None, phone=None, heard=(), capacity=None):
+    """One Ribbit v1 payload, without padding. The station ID isn't in it:
+    ROBUSTO's preamble carries it.
+
+    Sending takes two steps (spec section 4):
+      1. encode without heard, and let ROBUSTO pick a mode for that length;
+      2. encode again with heard and capacity = the bytes that mode carries.
+    Heard entries (station ID, message number), most recent first, only fill
+    room the mode already has, so they never make a transmission longer."""
+    core = fixed(MSG_NUM, msg_num.to_bytes(2, "little"))
+    core += record(TEXT_UTF8, text.encode("utf-8"))
     if grid:
-        children += fixed(GRID, encode_grid(grid))
+        core += fixed(GRID, encode_grid(grid))
     if phone:
-        digits = phone.replace(" ", "").replace("-", "")
-        if not (digits.lstrip("+").isdigit() and len(digits) <= 16):
-            raise ValueError("phone must be digits with an optional leading +")
-        children += record(PHONE, digits.encode("ascii"))
+        core += phone_record(phone)
+    if len(core) > PAYLOAD_LIMIT:
+        raise ValueError(f"message is {len(core) - PAYLOAD_LIMIT} bytes too long")
 
-    head = bytes([FROM_CALL]) + encode_station_id(station_id)
-    used = len(head) + 2 + len(children)        # 2 = Bundle type + length
-    if used > FRAME_LENGTH:
-        raise ValueError(f"message is {used - FRAME_LENGTH} bytes too long")
-
-    room = FRAME_LENGTH - used - 2              # 2 = Heard type + length
+    room = (capacity or len(core)) - len(core) - 2     # 2 = Heard type + length
     entries = b"".join(heard_entry(s, n) for s, n in heard)
-    entries = entries[: max(0, room) // 8 * 8]
+    entries = entries[: max(0, min(room, 254)) // 8 * 8]
     if entries:
-        children += record(HEARD, entries)
+        core += record(HEARD, entries)
+    return core
 
-    frame = head + record(BUNDLE, children)
-    return frame + bytes(FRAME_LENGTH - len(frame))
+
+def text_room(grid=None, phone=None):
+    """How many bytes of text fit in a message with these extras."""
+    used = 3 + 2                                       # Msg-Num, Text type + length
+    if grid:
+        used += 5
+    if phone:
+        used += len(phone_record(phone))
+    return PAYLOAD_LIMIT - used
 
 
 def parse(payload, nested=False):
@@ -285,9 +304,12 @@ def parse_one_text(payload, pos):
     return (data.decode("utf-8") if t == TEXT_UTF8 else data.hex()), pos + 2 + n
 
 
-def is_v1(frame):
-    """True for frames Ribbit v1 sends, which start with From-Call (0x01).
-    Legacy frames start with a printable character (the name) or '|'.
-    Frames from other Rattlechan clients can start with other type numbers:
-    see the full detection order in spec section 12."""
-    return 0 < frame[0] < 0x20
+def receive(payload, preamble_station_id):
+    """What a Ribbit receiver shows for one ROBUSTO frame: a dict of fields,
+    with the station ID from a From-Call record if there is one, otherwise
+    from the preamble. Raises Malformed or Unsupported (spec section 12)."""
+    fields = {}
+    for key, value in parse(payload):
+        fields.setdefault(key, value)
+    fields.setdefault("station_id", preamble_station_id)
+    return fields

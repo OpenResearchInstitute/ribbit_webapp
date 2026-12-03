@@ -12,15 +12,25 @@ With the Ribbit Web App, you can dive deep into the codebase and inspect every a
 
 By accessing the source code, you can gain insights into the innovative techniques and technologies used in the Ribbit Web App. You can also contribute to the project by submitting bug reports, suggesting improvements, or even submitting your own code enhancements.
 
-The code base is entirely written in the index.html file, the only external javascript file is the service-worker.js for caching files for off-line operation and the ribbit.wasm which listens to the microphone and decodes any incoming signals. App icons for phones and browsers live in the icons/ folder; README screenshots live in media/; the over-the-air message format is specified in spec/.
+The app itself is the `index.html` file. Next to it are `service-worker.js`, which caches the files for offline operation, and the `modem/` folder, which holds the ROBUSTO modem that sends and receives messages. App icons for phones and browsers live in the `icons/` folder; README screenshots live in `media/`; the over-the-air message format is specified in `spec/`.
+
+## Update 2026.12.03: Ribbit 1.0
+
+Ribbit 1.0 moves to [ROBUSTO](https://github.com/aicodix/robusto), Ahmet Inan's newer modem, which he designed with Ribbit in mind, and sends messages in the [Ribbit Payload v1](spec/RIBBIT_PAYLOAD_V1.md) format, built on the records of his [Rattlechan](https://github.com/aicodix/rattlechan) message board. What changes for you:
+
+- **Short messages go out in about half the time** (1.1 seconds instead of 2), and decode at a lower signal-to-noise ratio. Full-length messages take up to 2.7 seconds.
+- **"Heard by" receipts.** Stations that hear your message say so in the spare room of their own next messages, and Ribbit shows it under yours: "Heard by W6ORI".
+- **Ribbit and Rattlechan share a modem and a message format**, so improvements to ROBUSTO reach Ribbit too.
+
+**Versions before 1.0 can't hear 1.0, and 1.0 can't hear them.** Since 0.9.1, a refresh brings in a new version, so everyone can update in a moment. If yours still shows an older version, close Ribbit completely and open it again once.
 
 ## Update 2026.12.02
 
-There's a draft specification for the next version of Ribbit's message format: Ribbit Payload v1. It replaces today's plain-text header with the record format from Rattlechan, Ahmet Inan's over-the-air message board, so the two projects share a format and Ribbit can grow without breaking older apps. A Python reference encoder and its tests are in the same folder. Comments are welcome as Issues.
+There's a draft specification for the next version of Ribbit's message format: [Ribbit Payload v1](spec/RIBBIT_PAYLOAD_V1.md). It replaces today's plain-text header with the record format from [Rattlechan](https://github.com/aicodix/rattlechan), Ahmet Inan's over-the-air message board, so the two projects share a format and Ribbit can grow without breaking older apps. A Python reference encoder and its tests are in the same folder. Comments are welcome as Issues.
 
 ## Update 2026.11.25
 
-https://app.ribbitradio.org is live over HTTPS, decodes phone to phone, and has all 9 files correctly cached, including the decoder, so it works offline. Please file an issue if you notice any bugs! Next step is a user interface review and accessibility testing. 
+<https://app.ribbitradio.org> is live over HTTPS, decodes phone to phone, and has all 9 files correctly cached, including the decoder, so it works offline. Please file an issue if you notice any bugs! Next step is a user interface review and accessibility testing. 
 
 ## Update 2024.09.05
 
@@ -30,15 +40,15 @@ Thought I'd post an update to let folks know where things are at, I've been doin
 
 For more information about how Ribbit came to be check out [this repo](https://github.com/OpenResearchInstitute/ribbit) and of course you can read up on the official [web site](https://ribbitradio.org).
 
-## ribbit.wasm
+## The modem: modem/
 
-The most important part of the app is the web assembly. To build this you'll need to be a bit familiar with [emscripten](https://emscripten.org/) and the c++ file `ribbit.cc`  located in the webassembly directory. Slight modifications were made based on the [Ribbit Android](https://github.com/OpenResearchInstitute/Ribbit_Android) repo created by [Ahmet Inan](https://github.com/xdsopl) to interface with javascript.
+From 1.0, Ribbit sends and receives with ROBUSTO, an OFDM (orthogonal frequency-division multiplexing) modem by [Ahmet Inan](https://github.com/xdsopl). The `modem/` folder holds its WebAssembly modules and the audio code from his Rattlechan, used as they are under the 0BSD license. [modem/README.md](modem/README.md) says where each file came from and how to update them.
 
-You'll see some `EXTERN EMSCRIPTEN_KEEPALIVE` prefixing some functions in the cc file, this allows javascript to access those functions. I left a few test functions in there just to keep parity with what was shown at DEFCON, but I'll be working on cleaning the test code out with future releases.
+The modem Ribbit used before 1.0, also by Ahmet, was built with [emscripten](https://emscripten.org/) from `ribbit.cc` in the `webassembly` directory, based on the [Ribbit Android](https://github.com/OpenResearchInstitute/Ribbit_Android) app. That source stays in the repository for reference; the app no longer uses it.
 
 ## index.html
 
-This is a relatively large file, but for a very simple reason. Avoiding external dependencies, libraries, frameworks and files. With the exception of the service-worker and wasm files, everything required for the app is in the index.html; fonts included.
+This is a relatively large file, but for a very simple reason. Avoiding external dependencies, libraries, frameworks and files. Apart from the service worker and the modem, everything required for the app is in the index.html; fonts included.
 
 It's not that I have anything against frameworks like node, electron etc. For novice devs with just a little CSS and HTML experience the flat html structure should be easier to play with.
 
@@ -46,32 +56,34 @@ Monolithic files tend to get awkward to work with, but in this case I figured th
 
 ## PWA status
 
-Ribbit installs as an app (Progressive Web App) from the browser menu and works offline once installed. The service worker caches the page, the decoder, the manifest and the app icons. An in-app install button, a usage instructions page and a "how to share" page are still to come.
+Ribbit installs as an app (Progressive Web App) from the browser menu and works offline once installed. The service worker caches the page, the modem, the manifest and the app icons. Since 0.9.1, refreshing the page brings in a new version: a "Ribbit has been updated" button appears, and tapping it reloads. An in-app install button, a usage instructions page and a "how to share" page are still to come.
 
 ### Settings
 
 ![Settings page](/media/settings.png)
 
-Station ID can be your callsign, a tactical call sign, or another station ID. Phone number is optional and is not transmitted when left blank.
+Station ID can be your callsign, a tactical call sign, or another station ID: up to 9 letters, digits, `-` or `/`. Phone number is optional and is not transmitted when left blank.
 
 ### Chat
 
 ![Chat window](/media/chat.png)
 
+Under your own messages, "Heard by" lists the stations that have reported hearing them.
+
 If you have thoughts on either screen, please open an Issue.
 
 ## Next Steps
 
-Ribbit Payload v1 (draft spec) is the plan for what goes inside each 256-byte Ribbit transmission. In short:
+Ribbit 1.0 sends [Ribbit Payload v1](spec/RIBBIT_PAYLOAD_V1.md) over ROBUSTO. Still to do:
 
-Station ID only. The Name field goes away. Station ID is packed into 6 bytes of base-40, as Opulent Voice does, using Rattlechan's encoding. It is limited to A–Z, 0–9, - and /, up to 9 characters.
-Message numbers and "Heard by" receipts. Each message gets a number. Stations that heard it say so in the unused space of their own later messages, so you can see who received yours. Receipts never cause a transmission on their own.
-Optional grid square and phone number, sent only when filled in.
-Built on Rattlechan's record format, so new fields can be added later without breaking older apps, and Ribbit and Rattlechan messages make sense to each other.
+- **Testing on real radios**, including VOX (voice-operated transmit) keying: 1.0 leads each frame with 0.14 seconds of noise, as Rattlechan does. Radios that need longer to key will need a setting for it.
+- **Output level and lead-in settings**, as Rattlechan has. 1.0 sends at the same average level as earlier versions.
+- **Listen before talk**: not sending while the channel is busy. ROBUSTO measures the channel for this; Rattlechan's thresholds need recordings from real radios.
+- **Receipts that survive a reload.** "Heard by" lines are kept only while the app is open.
+- **High frequency (HF) performance.** Earlier simulations found ROBUSTO stronger than the old modem on quiet channels, and weaker on the standard "disturbed" mid-latitude channel, which fades about once a second. They used an earlier ROBUSTO, and will be repeated and published.
+- **The [Ribbit Android](https://github.com/OpenResearchInstitute/Ribbit_Android) app**, which will follow later.
 
-The switch-over takes two releases: first an app that reads both the old and new formats but still sends the old one, then a release that sends the new format. The web app comes first; the Ribbit Android app will follow later.
-
-To check the reference encoder: python3 spec/test_ribbit_payload.py (plain Python 3, no extra packages).
+To check the reference encoder: `python3 spec/test_ribbit_payload.py` (plain Python 3, no extra packages).
 
 ## Developer Info
 
