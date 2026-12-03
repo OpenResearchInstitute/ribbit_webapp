@@ -12,7 +12,11 @@ With the Ribbit Web App, you can dive deep into the codebase and inspect every a
 
 By accessing the source code, you can gain insights into the innovative techniques and technologies used in the Ribbit Web App. You can also contribute to the project by submitting bug reports, suggesting improvements, or even submitting your own code enhancements.
 
-The code base is entirely written in the index.html file, the only external javascript file is the service-worker.js for caching files for off-line operation and the ribbit.wasm which listens to the microphone and decodes any incoming signals. App icons for phones and browsers live in the `icons/` folder; README screenshots live in `media/`.
+The code base is entirely written in the index.html file, the only external javascript file is the service-worker.js for caching files for off-line operation and the ribbit.wasm which listens to the microphone and decodes any incoming signals. App icons for phones and browsers live in the icons/ folder; README screenshots live in media/; the over-the-air message format is specified in spec/.
+
+## Update 2026.12.02
+
+There's a draft specification for the next version of Ribbit's message format: Ribbit Payload v1. It replaces today's plain-text header with the record format from Rattlechan, Ahmet Inan's over-the-air message board, so the two projects share a format and Ribbit can grow without breaking older apps. A Python reference encoder and its tests are in the same folder. Comments are welcome as Issues.
 
 ## Update 2026.11.25
 
@@ -58,8 +62,17 @@ If you have thoughts on either screen, please open an Issue.
 
 ## Next Steps
 
-After addressing some of the simple CSS problems, I'll be creating a compact header system. Right now the character buffer being transmitted has a bunch of text taken up by the call sign and gps coordinates etc. Rather than use UTF-8 for all the characters it'll be simplified to a smaller character set and use many fewer bits to transmit the information.
+Ribbit Payload v1 (draft spec) is the plan for what goes inside each 256-byte Ribbit transmission. In short:
+
+Station ID only. The Name field goes away. Station ID is packed into 6 bytes of base-40, as Opulent Voice does, using Rattlechan's encoding. It is limited to A–Z, 0–9, - and /, up to 9 characters.
+Message numbers and "Heard by" receipts. Each message gets a number. Stations that heard it say so in the unused space of their own later messages, so you can see who received yours. Receipts never cause a transmission on their own.
+Optional grid square and phone number, sent only when filled in.
+Built on Rattlechan's record format, so new fields can be added later without breaking older apps, and Ribbit and Rattlechan messages make sense to each other.
+
+The switch-over takes two releases: first an app that reads both the old and new formats but still sends the old one, then a release that sends the new format. The web app comes first; the Ribbit Android app will follow later.
+
+To check the reference encoder: python3 spec/test_ribbit_payload.py (plain Python 3, no extra packages).
 
 ## Developer Info
 
-If you're interested in more regular updates I post regularly [here](https://ham.okita.ninja/)
+If you're interested in more regular updates from Alex, he posts [here](https://ham.okita.ninja/)
