@@ -191,6 +191,36 @@
             transform: rotate(45deg);
         }
 
+        /* Keep the notice its full height; the chat below grows to fill the rest */
+        #updateNotice {
+            flex: none;
+        }
+
+        /* "Ribbit has been updated" button: an action, styled like Save
+           (black on light green, 10.85:1 contrast), so it stands apart from
+           an amber warning in the status bar. Full width and at least 48px
+           tall so it's easy to tap. */
+        #updateButton {
+            display: block;
+            width: 100%;
+            min-height: 3rem;
+            padding: 0.5rem 1rem;
+            border: none;
+            border-top: 0.15rem solid #0B4D21;
+            border-bottom: 0.15rem solid #0B4D21;
+            background: var(--light-green);
+            color: #000000;
+            font-family: 'NotoSansDisplay-Medium';
+            font-size: 1.1rem;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        #updateButton:focus-visible {
+            outline: 0.2rem solid #000000;
+            outline-offset: -0.4rem;
+        }
+
         #input {
             background: var(--dark-green);
             display: flex;
@@ -1330,10 +1360,32 @@
             console.log('Ribbit is ready!');
         });
         if ('serviceWorker' in navigator) {
+            // A new release has arrived when a new service worker takes over a
+            // page that already had one. (On a first visit there is no old one,
+            // so nothing to announce.) Offer a reload rather than reloading by
+            // ourselves, so a half-typed message is never lost.
+            const hadServiceWorker = navigator.serviceWorker.controller !== null;
+            navigator.serviceWorker.addEventListener('controllerchange', () => {
+                if (!hadServiceWorker) { return; }
+                const notice = document.getElementById('updateNotice');
+                if (!notice || notice.firstChild) { return; }
+                const button = document.createElement('button');
+                button.id = 'updateButton';
+                button.textContent = 'Ribbit has been updated. Tap here to reload.';
+                button.addEventListener('click', () => window.location.reload());
+                notice.appendChild(button);
+            });
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('/service-worker.js')
                     .then(registration => {
                         console.log('ServiceWorker registration successful with scope: ', registration.scope);
+                        // An installed app can stay open for days. Check for a
+                        // new release each time it comes back to the screen.
+                        document.addEventListener('visibilitychange', () => {
+                            if (document.visibilityState === 'visible') {
+                                registration.update().catch(() => { });  // offline: try again next time
+                            }
+                        });
                     }, err => {
                         console.log('ServiceWorker registration failed: ', err);
                     });
@@ -1346,7 +1398,7 @@
         <!-- App version follows the over-the-air format (spec/RIBBIT_PAYLOAD_V1.md):
              0.9.x reads Payload v1 but still sends the legacy format;
              1.0.0 is the first version that sends Payload v1. -->
-        <b>Ribbit</b><i style="padding: 0vh 1vw;">v0.9.0</i>
+        <b>Ribbit</b><i style="padding: 0vh 1vw;">v0.9.1</i>
         <div id="modeTitle"> CHAT
             <button id="menuButton" class="iconButton" onclick="toggleSettings();"
                 aria-label="Open settings" aria-expanded="false" aria-controls="settings">
@@ -1444,6 +1496,8 @@
         <span id="statusIcon" aria-hidden="true"></span>
         <span id="statusText">Starting up…</span>
     </div>
+    <!-- "Ribbit has been updated" button appears here; announced by screen readers -->
+    <div id="updateNotice" role="status"></div>
     <div id="settings" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" inert>
         <div class="setting">
             <h1 id="settingsTitle" tabindex="-1">Settings</h1>

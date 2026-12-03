@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ribbit-cache-v12';  // bump on every release
+const CACHE_NAME = 'ribbit-cache-v13';  // bump on every release
 const urlsToCache = [
     '/',
     '/index.html',
@@ -12,18 +12,25 @@ const urlsToCache = [
     '/icons/ribbiticon-512.png'
 ];
 
+// Install: fetch every file fresh from the network ("reload" skips the
+// browser's own HTTP cache, which could hand back files from the previous
+// release), then take over right away instead of waiting for every copy
+// of the app to be closed. The page shows "Ribbit has been updated".
 self.addEventListener('install', event => {
     event.waitUntil(
-        caches.open(CACHE_NAME).then(cache => cache.addAll(urlsToCache))
+        caches.open(CACHE_NAME)
+            .then(cache => cache.addAll(urlsToCache.map(url => new Request(url, { cache: 'reload' }))))
+            .then(() => self.skipWaiting())
     );
 });
 
-// Delete caches left over from earlier versions
+// Activate: delete caches left over from earlier versions, and start
+// serving pages that are already open.
 self.addEventListener('activate', event => {
     event.waitUntil(
-        caches.keys().then(names =>
-            Promise.all(names.filter(n => n !== CACHE_NAME).map(n => caches.delete(n)))
-        )
+        caches.keys()
+            .then(names => Promise.all(names.filter(n => n !== CACHE_NAME).map(n => caches.delete(n))))
+            .then(() => self.clients.claim())
     );
 });
 
