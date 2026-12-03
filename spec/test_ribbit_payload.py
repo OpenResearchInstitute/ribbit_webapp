@@ -95,6 +95,27 @@ def test_signed_frame_is_unsupported_not_malformed():
         raise AssertionError("Signed frame not flagged as unsupported")
 
 
+def test_zero_inside_bundle_is_malformed():
+    f = bytearray(encode_message("W5NYV", 3, "hi"))
+    f[9] = 0x00                       # first byte inside the Bundle
+    try:
+        parse(bytes(f))
+    except Malformed:
+        pass
+    else:
+        raise AssertionError("zero byte inside a Bundle accepted")
+
+
+def test_must_understand_type_is_unsupported():
+    frame = bytes([0xF0, 1, 0xAA]) + bytes(253)
+    try:
+        parse(frame)
+    except Unsupported:
+        pass
+    else:
+        raise AssertionError("must-understand type not flagged as unsupported")
+
+
 def print_vectors():
     print("Station ID W5NYV")
     print("  Ribbit / Rattlechan:", encode_station_id("W5NYV").hex(" "))

@@ -465,6 +465,253 @@
         }
     </script>
     <script type="text/javascript">
+        // ---- Reading received frames: Ribbit Payload v1 and the legacy format ----
+        // See spec/RIBBIT_PAYLOAD_V1.md. This release only READS v1 frames;
+        // it still SENDS the legacy "name|stationID|grid|phone&=message" text.
+        // The reference implementation is spec/ribbit_payload.py; both must
+        // read the same bytes the same way.
+        const RibbitPayload = (() => {
+            // Rattlechan v0 types Ribbit reads
+            const FROM_CALL = 0x01, FROM_NAME = 0x02, BUNDLE = 0x22;
+            const TEXT_UTF8 = 0x40, TEXT_GB18030 = 0x41, TEXT_TABLE = 0x42, TEXT_SCSU = 0x43;
+            const POSITION = 0xA8;
+            // Ribbit additions (provisional type numbers, spec section 5)
+            const MSG_NUM = 0x8B, GRID = 0x93, HEARD = 0xC0, PHONE = 0xC1;
+            // types 0x80-0xBF have a fixed size, one size per block of eight
+            const FIXED_SIZES = [1, 2, 4, 6, 8, 12, 16, 32];
+            // Text-Table encodings, in Rattlechan's order (SPEC.md)
+            const TEXT_TABLE_LABELS = ['IBM866', 'ISO-8859-2', 'ISO-8859-3', 'ISO-8859-4',
+                'ISO-8859-5', 'ISO-8859-6', 'ISO-8859-7', 'ISO-8859-8', 'ISO-8859-10',
+                'ISO-8859-13', 'ISO-8859-14', 'ISO-8859-15', 'ISO-8859-16', 'KOI8-R', 'KOI8-U',
+                'macintosh', 'windows-874', 'windows-1250', 'windows-1251', 'windows-1252',
+                'windows-1253', 'windows-1254', 'windows-1255', 'windows-1256', 'windows-1257',
+                'windows-1258', 'x-mac-cyrillic', 'Big5', 'EUC-JP', 'Shift_JIS', 'EUC-KR', 'UTF-16LE'];
+
+            // Corrupt or rule-breaking data: the whole frame is dropped.
+            class Malformed extends Error { }
+            // Valid Rattlechan that Ribbit doesn't display yet (signatures,
+            // posts, addressing...): shown as a notice, never as corruption.
+            class Unsupported extends Error { }
+
+            // Station ID: base-40, first character most significant, 48-bit
+            // little-endian. 0 space, 1 unused, 2 '-', 3 '/', 4-13 digits, 14-39 A-Z.
+            const B40 = ' ?-/0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+            const decodeStationId = six => {
+                let value = 0;
+                for (let i = 5; i >= 0; i--) { value = value * 256 + six[i]; }  // < 2^53, exact
+                if (value === 0 || value >= 40 ** 9) { throw new Malformed('station ID out of range'); }
+                let id = '';
+                while (value > 0) {
+                    const digit = value % 40;
+                    if (digit === 1) { throw new Malformed('unused base-40 digit'); }
+                    id = B40[digit] + id;
+                    value = Math.floor(value / 40);
+                }
+                return id;
+            };
+
+            // Grid square: one u32, 4, 6 or 8 characters (spec section 9)
+            const GRID6_BASE = 32400, GRID8_BASE = 32400 + 18662400, GRID_END = GRID8_BASE + 1866240000;
+            const decodeGrid = four => {
+                let value = (four[0] | four[1] << 8 | four[2] << 16) + four[3] * 2 ** 24;
+                if (value >= GRID_END) { throw new Malformed('grid square out of range'); }
+                const length = value >= GRID8_BASE ? 8 : value >= GRID6_BASE ? 6 : 4;
+                value -= length === 8 ? GRID8_BASE : length === 6 ? GRID6_BASE : 0;
+                const take = n => { const d = value % n; value = Math.floor(value / n); return d; };
+                let extended = '', subsquare = '';
+                if (length === 8) { const lat = take(10), lon = take(10); extended = `${lon}${lat}`; }
+                if (length >= 6) {
+                    const lat = take(24), lon = take(24);
+                    subsquare = String.fromCharCode(97 + lon, 97 + lat);
+                }
+                const squareLat = take(10), squareLon = take(10);
+                const fieldLat = take(18), fieldLon = value;
+                return String.fromCharCode(65 + fieldLon, 65 + fieldLat) + squareLon + squareLat + subsquare + extended;
+            };
+
+            // A Position (latitude and longitude in 1e-7 degrees) shown as a
+            // 6-character grid square, since that's how Ribbit shows location.
+            const positionToGrid = twelve => {
+                const view = new DataView(twelve.buffer, twelve.byteOffset, 12);
+                const lat = view.getInt32(0, true) / 1e7, lon = view.getInt32(4, true) / 1e7;
+                if (Math.abs(lat) > 90 || Math.abs(lon) > 180) { throw new Malformed('position out of range'); }
+                let x = (lon + 180) / 20, y = (lat + 90) / 10;
+                const fieldLon = Math.min(Math.floor(x), 17), fieldLat = Math.min(Math.floor(y), 17);
+                x = (x - fieldLon) * 10; y = (y - fieldLat) * 10;
+                const squareLon = Math.min(Math.floor(x), 9), squareLat = Math.min(Math.floor(y), 9);
+                x = (x - squareLon) * 24; y = (y - squareLat) * 24;
+                return String.fromCharCode(65 + fieldLon, 65 + fieldLat) + squareLon + squareLat
+                    + String.fromCharCode(97 + Math.min(Math.floor(x), 23), 97 + Math.min(Math.floor(y), 23));
+            };
+
+            const decodeText = (type, data) => {
+                try {
+                    if (type === TEXT_UTF8) { return new TextDecoder('utf-8', { fatal: true }).decode(data); }
+                    if (type === TEXT_GB18030) { return new TextDecoder('gb18030', { fatal: true }).decode(data); }
+                    if (type === TEXT_TABLE) {
+                        const label = TEXT_TABLE_LABELS[data[0]];
+                        if (!label) { return '[text in an encoding this version of Ribbit doesn\'t know]'; }
+                        return new TextDecoder(label).decode(data.subarray(1));
+                    }
+                } catch (error) {
+                    throw new Malformed('invalid text');
+                }
+                if (type === TEXT_SCSU) { return '[text in SCSU encoding, which this version of Ribbit can\'t show yet]'; }
+                return '[text in an encoding this version of Ribbit doesn\'t know]';
+            };
+
+            // Parse a record stream into a flat list of [field, value] pairs.
+            // At the top level a 0x00 byte is the start of the zero padding;
+            // inside a Bundle it means the frame is corrupt.
+            const parseRecords = (bytes, nested = false) => {
+                const fields = [];
+                let pos = 0;
+                const take = n => {
+                    if (pos + n > bytes.length) { throw new Malformed('record runs past its container'); }
+                    const data = bytes.subarray(pos, pos + n);
+                    pos += n;
+                    return data;
+                };
+                const readLength = () => {
+                    const n = take(1)[0];
+                    if (n !== 0xFF) { return n; }
+                    const long = take(3);
+                    return 255 + (long[0] | long[1] << 8 | long[2] << 16);
+                };
+                while (pos < bytes.length) {
+                    const type = take(1)[0];
+                    if (type === 0x00) {
+                        if (nested) { throw new Malformed('zero byte inside a record'); }
+                        break;
+                    }
+                    if (type === FROM_CALL) {
+                        fields.push(['stationId', decodeStationId(take(6))]);
+                    } else if (type === FROM_NAME) {
+                        const textType = take(1)[0];
+                        const length = take(1)[0];
+                        if (textType < 0x40 || textType > 0x4F || length > 254) { throw new Malformed('name must be a short Text record'); }
+                        fields.push(['name', decodeText(textType, take(length))]);
+                    } else if (type === BUNDLE) {
+                        fields.push(...parseRecords(take(readLength()), true));
+                    } else if ((type >= 0x03 && type <= 0x07) || (type >= 0x20 && type <= 0x29) || (type >= 0xF0 && type <= 0xFE)) {
+                        throw new Unsupported(`type 0x${type.toString(16)} isn't shown by this version of Ribbit`);
+                    } else if (type <= 0x2F || type === 0xFF) {
+                        throw new Malformed(`type 0x${type.toString(16)} is not defined`);
+                    } else if (type >= 0x80 && type <= 0xBF) {
+                        const data = take(FIXED_SIZES[(type - 0x80) >> 3]);
+                        if (type === MSG_NUM) { fields.push(['msgNum', data[0] | data[1] << 8]); }
+                        else if (type === GRID) { fields.push(['grid', decodeGrid(data)]); }
+                        else if (type === POSITION) { fields.push(['positionGrid', positionToGrid(data)]); }
+                        // other fixed-size types (sensors and so on): skipped by their size
+                    } else {
+                        const data = take(readLength());
+                        if (type >= 0x40 && type <= 0x4F) { fields.push(['text', decodeText(type, data)]); }
+                        else if (type === HEARD) {
+                            if (data.length % 8 !== 0) { throw new Malformed('Heard length not a multiple of 8'); }
+                            const heard = [];
+                            for (let i = 0; i < data.length; i += 8) {
+                                heard.push([decodeStationId(data.subarray(i, i + 6)), data[i + 6] | data[i + 7] << 8]);
+                            }
+                            fields.push(['heard', heard]);
+                        } else if (type === PHONE) {
+                            fields.push(['phone', new TextDecoder('ascii').decode(data)]);
+                        }
+                        // other optional types (media and so on): skipped by their length
+                    }
+                }
+                return fields;
+            };
+
+            // Message references seen in the last hour, so repeats show once
+            const DUPLICATE_WINDOW_MS = 60 * 60 * 1000;
+            const seen = new Map();
+            const isDuplicate = (stationId, msgNum) => {
+                const key = `${stationId}:${msgNum}`, now = Date.now();
+                for (const [k, t] of seen) { if (now - t > DUPLICATE_WINDOW_MS) { seen.delete(k); } }
+                if (seen.has(key)) { return true; }
+                seen.set(key, now);
+                return false;
+            };
+
+            // The chat stores and shows a sender as "name|stationID|grid|phone",
+            // so v1 fields are put in that shape. A '|' can't appear in a field.
+            const noBars = s => (s || '').replace(/\|/g, '/');
+
+            // One received 256-byte frame. Returns
+            //   { kind: 'text', sender, message }    a message to show
+            //   { kind: 'notice', message }          valid, but not something Ribbit shows yet
+            //   null                                 nothing to show (corrupt, empty or a repeat)
+            // Read a frame as records. Returns
+            //   { kind: 'text' | 'notice' | 'repeat' | 'empty', ... }  if it parses
+            //   null                                                  if it doesn't
+            const decodeRecords = frame => {
+                let fields;
+                try {
+                    fields = parseRecords(frame);
+                } catch (error) {
+                    if (error instanceof Unsupported) {
+                        console.info('Ribbit v1:', error.message);
+                        return { kind: 'notice', message: 'Received a message from another system that Ribbit can\'t display yet.' };
+                    }
+                    console.info('Not readable as records:', error.message);
+                    return null;
+                }
+                const f = {};
+                for (const [field, value] of fields) { if (!(field in f)) { f[field] = value; } }
+                if (f.heard) { console.info('Heard receipts (shown in a later release):', f.heard); }
+                if (!f.stationId || f.text === undefined) { return { kind: 'empty' }; }
+                if (f.msgNum !== undefined && isDuplicate(f.stationId, f.msgNum)) { return { kind: 'repeat' }; }
+                const sender = [noBars(f.name), f.stationId, noBars(f.grid || f.positionGrid), noBars(f.phone)].join('|');
+                return { kind: 'text', sender, message: f.text };
+            };
+
+            // One received 256-byte frame. Returns
+            //   { kind: 'text', sender, message }    a message to show
+            //   { kind: 'notice', message }          valid, but not something Ribbit shows yet
+            //   null                                 nothing to show (corrupt, empty or a repeat)
+            const decodeFrame = frame => {
+                if (frame[0] === 0x00) { return null; }
+
+                // 1. Ribbit v1 frames start with From-Call (0x01): read them as records.
+                if (frame[0] < 0x20) {
+                    const result = decodeRecords(frame);
+                    return result && (result.kind === 'text' || result.kind === 'notice') ? result : null;
+                }
+
+                // 2. Legacy text: "name|stationID|grid|phone&=message", zero padded.
+                //    Recognised by its shape: valid UTF-8 with exactly three "|"
+                //    before the first "&=". Split at that FIRST "&=" only, so a
+                //    message may contain "&=".
+                let end = frame.length;
+                while (end > 0 && frame[end - 1] === 0) { end--; }
+                const unpadded = frame.subarray(0, end);
+                let text = null;
+                try { text = new TextDecoder('utf-8', { fatal: true }).decode(unpadded); } catch (error) { }
+                if (text !== null) {
+                    const split = text.indexOf('&=');
+                    if (split >= 0 && text.slice(0, split).split('|').length === 4) {
+                        return { kind: 'text', sender: text.slice(0, split), message: text.slice(split + 2) };
+                    }
+                }
+
+                // 3. Other Rattlechan frames can start with any type number
+                //    (Signed is 0x20), so try records next.
+                const result = decodeRecords(frame);
+                if (result && (result.kind === 'text' || result.kind === 'notice')) { return result; }
+                if (result && result.kind === 'repeat') { return null; }
+
+                // 4. Neither: show the raw text, as earlier versions did.
+                return { kind: 'text', sender: '', message: new TextDecoder().decode(unpadded) };
+            };
+
+            // Station IDs Ribbit accepts: the characters both Rattlechan and
+            // Opulent Voice can carry (spec section 6).
+            const isValidStationId = id => /^[A-Z0-9\/-]{1,9}$/.test(id);
+
+            return { decodeFrame, parseRecords, decodeStationId, decodeGrid, isValidStationId, Malformed, Unsupported };
+        })();
+    </script>
+    <script type="text/javascript">
         const UTF8ArrayToString = (heapOrArray, idx, maxBytesToRead) => {
             var endIdx = idx + maxBytesToRead;
             var endPtr = idx;
@@ -699,13 +946,15 @@
                 window.addEventListener('resize', resizeviewport);
                 messagebox.onfocus = resizeviewport;
                 messagebox.onblur = resizeviewport;
-                // The station header that goes in front of every message:
-                // "name|stationID|gridsquare|phone&=". Missing values are sent
-                // as empty fields, never as "null". The phone number is
-                // optional: if it's blank, no number goes out.
+                // The station header that goes in front of every message, in
+                // the legacy format: "name|stationID|gridsquare|phone&=".
+                // Ribbit no longer has a name, so that field is always empty;
+                // older apps still read it. Missing values are sent as empty
+                // fields, never as "null". The phone number is optional: if
+                // it's blank, no number goes out.
                 const buildHeader = () => {
                     const db = window.localStorage;
-                    const name = db.getItem('name') || '';
+                    const name = '';
                     const callsign = db.getItem('callsign') || '';
                     const gridsquare = db.getItem('gridsquare') || '';
                     const phone = (db.getItem('phone') || '').trim();
@@ -764,16 +1013,19 @@
                         console.error('Local Storage is not available.');
                         return;
                     }
-                    const str = `${buildHeader()}${messagebox.value}`;
+                    const header = buildHeader();
+                    const str = `${header}${messagebox.value}`;
 
                     let encoding = new TextEncoder().encode(str);
                     console.log("encoded:", str);
+                    // Show our own message in the chat. Take the parts directly,
+                    // not by splitting at "&=", which the message itself may contain.
                     const event = new CustomEvent('receivemessage', {
                         detail: {
                             save: true,
                             type: 'text',
-                            sender: str.split('&=')[0],
-                            message: str.split('&=')[1],
+                            sender: header.slice(0, -2),   // without the closing "&="
+                            message: messagebox.value,
                             timestamp: new Date().toUTCString()
                         }
                     });
@@ -1041,52 +1293,30 @@
                 };
                 window.fetchDecoded = result => {
                     setStatus('received');
-                    console.log('payload', _payload);
-                    const decoder = new TextDecoder();
-                    const str = decoder.decode(_payload);
-                    console.log('decoded:', str);
-                    const sender = str.split('&=')[0];
-                    const message = str.split('&=')[1];
-                    if (sender && message) {
-                        const event = new CustomEvent('receivemessage', {
-                            detail: {
-                                save: true,
-                                type: 'text',
-                                sender: sender,
-                                message: message,
-                                timestamp: new Date().toUTCString()
-                            }
-                        });
-                        document.dispatchEvent(event);
-                    } else {
-                        const event = new CustomEvent('receivemessage', {
-                            detail: {
-                                save: true,
-                                type: 'text',
-                                sender: 'unknown',
-                                callsign: '000',
-                                gridsquare: 'unknown',
-                                phone: 'unknown',
-                                message: str,
-                                timestamp: new Date().toUTCString()
-                            }
-                        });
-                        document.dispatchEvent(event);
-                    }
+                    // copy the frame out of the decoder's memory before reading it
+                    const decoded = RibbitPayload.decodeFrame(new Uint8Array(_payload));
+                    console.log('decoded:', decoded);
+                    if (!decoded) { return; }
+                    const event = new CustomEvent('receivemessage', {
+                        detail: decoded.kind === 'notice'
+                            ? { save: false, type: 'alert', message: decoded.message, timestamp: new Date().toUTCString() }
+                            : { save: true, type: 'text', sender: decoded.sender, message: decoded.message, timestamp: new Date().toUTCString() }
+                    });
+                    document.dispatchEvent(event);
                 }
                 window.encoderCreated = () => { console.log('Encoder Created!'); };
                 window.decoderCreated = () => { console.log('Decoder Created!'); };
                 window.mainCalled = () => { console.log('Initalization Complete!'); };
                 // check if we should open the settings panel
-                // the localStorage has fields for name, callsign, gridsquare, and phone.
-                // if any of these fields are missing, open the settings panel.
+                // the localStorage has fields for callsign (the station ID),
+                // gridsquare, and phone. Only the station ID is required.
                 const db = window.localStorage;
                 if (!db) {
                     console.error('Local Storage is not available.');
                     return;
                 }
-                // Open settings on first launch, or if name or callsign is missing.
-                if (!db.getItem('name') || !db.getItem('callsign')) {
+                // Open settings on first launch, or if the station ID is missing.
+                if (!db.getItem('callsign')) {
                     openSettings();
                 }
             }
@@ -1113,7 +1343,10 @@
 
 <body>
     <div id="titlebar">
-        <b>Ribbit</b><i style="padding: 0vh 1vw;">v0.1.0</i>
+        <!-- App version follows the over-the-air format (spec/RIBBIT_PAYLOAD_V1.md):
+             0.9.x reads Payload v1 but still sends the legacy format;
+             1.0.0 is the first version that sends Payload v1. -->
+        <b>Ribbit</b><i style="padding: 0vh 1vw;">v0.9.0</i>
         <div id="modeTitle"> CHAT
             <button id="menuButton" class="iconButton" onclick="toggleSettings();"
                 aria-label="Open settings" aria-expanded="false" aria-controls="settings">
@@ -1226,21 +1459,39 @@
         </div>
         -->
         <div class="setting">
-            <label for="name">Name:</label>
-            <input id="name" type="text" required autocomplete="name">
-        </div>
-        <div class="setting">
             <label for="callsign">Station ID:</label>
             <!-- force callsign to be all uppercase -->
-            <input id="callsign" type="text" required autocapitalize="characters" autocomplete="off" aria-describedby="stationIdHint">
-            <script type="text/javascript">
-                // force uppercase
-                document.getElementById('callsign').addEventListener('input', e => {
-                    e.target.value = e.target.value.toUpperCase();
-                });
-            </script>
+            <input id="callsign" type="text" required autocapitalize="characters" autocomplete="off" spellcheck="false" aria-describedby="stationIdHint stationIdError">
         </div>
-        <p id="stationIdHint" class="settingHint">Your callsign, a tactical call sign, or another station ID. It's sent with every message.</p>
+        <p id="stationIdHint" class="settingHint">Your callsign, a tactical call sign, or another station ID: up to 9 letters, digits, - or /. It's sent with every message.</p>
+        <p id="stationIdError" class="settingHint fieldError" role="alert"></p>
+        <script type="text/javascript">
+            // Station ID: uppercase as it's typed, and say right away if it
+            // has a character Ribbit can't send (spec section 6).
+            const stationIdProblem = id => {
+                if (id === '') { return ''; }
+                const bad = [...new Set(id.replace(/[A-Z0-9\/-]/g, ''))];
+                if (bad.length > 0) {
+                    const names = bad.map(c => c === ' ' ? 'spaces' : `"${c}"`);
+                    const shown = names.length === 1 ? names[0]
+                        : `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
+                    return `A station ID can't contain ${shown}. Use letters, digits, - or /.`;
+                }
+                if (id.length > 9) { return `A station ID can be up to 9 characters; this one has ${id.length}.`; }
+                return '';
+            };
+            const checkStationId = () => {
+                const input = document.getElementById('callsign');
+                const problem = stationIdProblem(input.value.trim());
+                document.getElementById('stationIdError').textContent = problem;
+                input.setAttribute('aria-invalid', problem ? 'true' : 'false');
+                return problem;
+            };
+            document.getElementById('callsign').addEventListener('input', e => {
+                e.target.value = e.target.value.toUpperCase();
+                checkStationId();
+            });
+        </script>
         <div class="setting">
             <label for="phone">Phone (optional):</label>
             <input id="phone" type="tel" autocomplete="tel" aria-describedby="phoneHint">
@@ -1639,16 +1890,23 @@
                 white-space: normal;
             }
 
-            #settingsError:empty {
+            #settingsError:empty,
+            .fieldError:empty {
                 display: none;
             }
 
-            #settingsError {
+            /* Black on amber: 14.9:1 contrast */
+            #settingsError,
+            .fieldError {
                 background: #FFD54F;
                 color: #000000;
                 margin: 0 1.5svw;
                 padding: 0.5rem;
                 border-radius: var(--radius);
+            }
+
+            .fieldError {
+                margin-bottom: 0.5rem;
             }
 
             /* Save / Start: the main action. Black on light green = 10.85:1 contrast. */
@@ -1674,10 +1932,9 @@
             }
         </style>
         <script type="text/javascript">
-            // Name and callsign identify your station on the air, so they're required.
+            // The station ID identifies your station on the air, so it's required.
             const findMissingRequiredField = () => {
                 const required = [
-                    { id: 'name', label: 'your name' },
                     { id: 'callsign', label: 'your station ID' }
                 ];
                 return required.find(field => document.getElementById(field.id).value.trim() === '');
@@ -1691,8 +1948,12 @@
                     document.getElementById(missing.id).focus();
                     return;
                 }
+                if (checkStationId()) {
+                    errorBox.textContent = 'Please fix your station ID before continuing.';
+                    document.getElementById('callsign').focus();
+                    return;
+                }
                 errorBox.textContent = '';
-                const name = document.getElementById('name').value.trim();
                 const callsign = document.getElementById('callsign').value.trim();
                 const phone = document.getElementById('phone').value.trim();
                 const gps = {
@@ -1702,13 +1963,13 @@
                 const gridsquare = document.getElementById('gridsquare').value;
                 const microphone = document.getElementById('microphone').value;
                 const savemessages = document.getElementById('savemessages').checked;
-                console.log(name, callsign, phone, gps, gridsquare, savemessages, microphone);
+                console.log(callsign, phone, gps, gridsquare, savemessages, microphone);
                 const db = window.localStorage;
                 if (!db) {
                     console.error('Local Storage is not available.');
                     return;
                 }
-                db.setItem('name', name);
+                db.removeItem('name');   // from older versions; no longer sent
                 db.setItem('callsign', callsign);
                 db.setItem('gps', JSON.stringify(gps));
                 db.setItem('gridsquare', gridsquare);
@@ -1732,14 +1993,13 @@
                 }
                 // First launch: no station saved yet, so there's nothing to
                 // cancel back to. Show one "Start using Ribbit" button.
-                const firstLaunch = !db.getItem('name') || !db.getItem('callsign');
+                const firstLaunch = !db.getItem('callsign');
                 const saveButton = document.getElementById('close');
                 const cancelButton = document.getElementById('cancel');
                 saveButton.textContent = firstLaunch ? 'Start using Ribbit' : 'Save';
                 saveButton.classList.toggle('firstLaunch', firstLaunch);
                 cancelButton.hidden = firstLaunch;
                 document.getElementById('settingsError').textContent = '';
-                const name = db.getItem('name');
                 const callsign = db.getItem('callsign');
                 const phone = db.getItem('phone');
                 const gridsquare = db.getItem('gridsquare');
@@ -1747,8 +2007,8 @@
                 const gps = db.getItem('gps');
                 const { latitude, longitude } = JSON.parse(gps ? gps : '{}');
 
-                document.getElementById('name').value = name ? name : '';
                 document.getElementById('callsign').value = callsign ? callsign : '';
+                checkStationId();   // a station ID saved by an older version may need fixing
                 document.getElementById('longitude').value = longitude ? longitude : '';
                 document.getElementById('latitude').value = latitude ? latitude : '';
                 document.getElementById('gridsquare').value = gridsquare ? gridsquare : '';

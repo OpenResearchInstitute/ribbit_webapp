@@ -1,7 +1,7 @@
 # Ribbit Payload v1 — Draft Specification
 
-Draft 2 · 2026-12-02 · Open Research Institute (ORI)
-Status: proposal for discussion. Not implemented in the Ribbit web app yet. Type numbers marked **provisional** are not yet reserved with Rattlechan.
+Draft 4 · 2026-12-02 · Open Research Institute (ORI)
+Status: proposal for discussion. Web app 0.9.0 reads Payload v1; sending it comes in 1.0.0. Type numbers marked **provisional** are not yet reserved with Rattlechan.
 
 ## 1. Purpose
 
@@ -151,9 +151,14 @@ This design comes from Pierre W4CKX's earlier proposal to broadcast acknowledgem
 
 ## 12. Receiving rules
 
-1. **Format detection.** If the first byte is below 0x20, parse the frame as records (Ribbit v1 frames always start with From-Call, 0x01). Otherwise, parse it as the legacy text format: legacy frames start with a printable character (the name) or `|`. If neither parse works, show the raw text, as the app does today.
-2. **Parsing** follows Rattlechan v0's rules for the records Ribbit knows: malformed data (a record running past the frame, invalid UTF-8, an invalid station ID, an out-of-range grid square, a Heard length that isn't a multiple of 8) drops the whole frame. Unknown optional records are skipped by their length, or by their block's size in 0x80–0xBF.
-3. **Rattlechan records Ribbit v1 doesn't display** (Signed, Keyed, Topic, Reply, Fragment, requests, revocations, and the To-Call, To-Name, To-Group-Name, To-Key and To-Group-Key addressing prefixes) are valid, not corrupt. The app shows a short notice, such as "Message from another system that Ribbit can't display yet", rather than dropping it silently.
+1. **Format detection**, in this order:
+   1. A frame of all zeros is empty: nothing to show.
+   2. If the first byte is below 0x20, read the frame as records. Ribbit v1 frames always start with From-Call (0x01).
+   3. Otherwise, if the frame (without its zero padding) is valid UTF-8 with exactly three `|` before the first `&=`, it's the legacy format. Split it at that first `&=` only, so a message can contain `&=`.
+   4. Otherwise, try reading it as records anyway: other Rattlechan frames can start with any type number (Signed is 0x20).
+   5. If none of these works, show the raw text, as the app does today.
+2. **Parsing** follows Rattlechan v0's rules for the records Ribbit knows: malformed data (a record running past the frame, a zero byte inside a Bundle, invalid UTF-8, an invalid station ID, an out-of-range grid square, a Heard length that isn't a multiple of 8) drops the whole frame. Unknown optional records are skipped by their length, or by their block's size in 0x80–0xBF.
+3. **Rattlechan records Ribbit v1 doesn't display** (Signed, Keyed, Topic, Reply, Fragment, requests, revocations, the To-Call, To-Name, To-Group-Name, To-Key and To-Group-Key addressing prefixes, and must-understand types 0xF0–0xFE) are valid, not corrupt. The app shows a short notice, such as "Message from another system that Ribbit can't display yet", rather than dropping it silently.
 4. **Duplicates.** A message whose reference was already received in the last hour is shown once. A later copy can still add Heard entries.
 5. **Display.** Sender: the Station ID from From-Call (and From-Name, if another client sent one). Then the text, grid square, phone number and Position if present.
 
@@ -167,14 +172,16 @@ This design comes from Pierre W4CKX's earlier proposal to broadcast acknowledgem
 
 Older apps can't read v1 frames. Proposed order:
 
-1. **One release that receives both formats and still sends the legacy format.** Give it time to spread to installed copies.
-2. **A later release that sends v1.** The service worker's cache version bump updates installed apps the next time they open with a connection.
+1. **App version 0.9: receives both formats and still sends the legacy format.** Give it time to spread to installed copies.
+2. **App version 1.0: sends v1.** The service worker's cache version bump updates installed apps the next time they open with a connection.
+
+The web app's version number, shown at the top of the screen, follows this plan, so the format a copy sends is clear at a glance.
 
 This specification targets the Ribbit web app first. The Ribbit Android app ([Ribbit_Android](https://github.com/OpenResearchInstitute/Ribbit_Android)) will be updated later; until then it won't understand v1 frames.
 
 ### Test vectors
 
-Produced by the reference implementation (`ribbit_payload.py`, 9 tests passing). The station ID and grid values were also checked by hand.
+Produced by the reference implementation (`ribbit_payload.py`, 11 tests passing). The station ID and grid values were also checked by hand.
 
 | Item | Bytes (hex) |
 |---|---|

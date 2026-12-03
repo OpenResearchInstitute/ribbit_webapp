@@ -206,9 +206,11 @@ def encode_message(station_id, msg_num, text, grid=None, phone=None,
     return frame + bytes(FRAME_LENGTH - len(frame))
 
 
-def parse(payload):
+def parse(payload, nested=False):
     """Parse a payload into a list of (type, value) pairs, applying the
-    Rattlechan v0 rules this subset needs. Bundles are flattened."""
+    Rattlechan v0 rules this subset needs. Bundles are flattened. At the top
+    level a 0x00 byte starts the zero padding; inside a Bundle it means the
+    frame is corrupt."""
     out, pos = [], 0
 
     def read_length():
@@ -229,6 +231,8 @@ def parse(payload):
     while pos < len(payload):
         t = payload[pos]; pos += 1
         if t == 0x00:
+            if nested:
+                raise Malformed("zero byte inside a record")
             break                               # end of payload / padding
         if t == FROM_CALL:
             out.append(("station_id", decode_station_id(take(6))))
@@ -237,8 +241,8 @@ def parse(payload):
             pos = inner[1]
             out.append(("name", inner[0]))
         elif t == BUNDLE:
-            out.extend(parse(take(read_length())))
-        elif 0x03 <= t <= 0x07 or 0x20 <= t <= 0x29:
+            out.extend(parse(take(read_length()), nested=True))
+        elif 0x03 <= t <= 0x07 or 0x20 <= t <= 0x29 or 0xF0 <= t <= 0xFE:
             raise Unsupported(f"Rattlechan type 0x{t:02X} not shown by Ribbit v1")
         elif 0x01 <= t <= 0x2F:
             raise Malformed(f"prefix or core type 0x{t:02X} is not defined")
@@ -269,7 +273,7 @@ def parse(payload):
                 out.append(("phone", data.decode("ascii")))
             # other optional types (other text encodings, media): skipped
         else:
-            raise Malformed(f"type 0x{t:02X} must be understood")
+            raise Malformed(f"type 0x{t:02X} is reserved")
     return out
 
 
@@ -282,5 +286,8 @@ def parse_one_text(payload, pos):
 
 
 def is_v1(frame):
-    """Legacy frames start with a printable character (the name) or '|'."""
-    return frame[0] < 0x20
+    """True for frames Ribbit v1 sends, which start with From-Call (0x01).
+    Legacy frames start with a printable character (the name) or '|'.
+    Frames from other Rattlechan clients can start with other type numbers:
+    see the full detection order in spec section 12."""
+    return 0 < frame[0] < 0x20
