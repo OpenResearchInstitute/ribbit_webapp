@@ -14,6 +14,10 @@ By accessing the source code, you can gain insights into the innovative techniqu
 
 The code base is entirely written in the index.html file, the only external javascript file is the service-worker.js for caching files for off-line operation and the ribbit.wasm which listens to the microphone and decodes any incoming signals. App icons for phones and browsers live in the `icons/` folder; README screenshots live in `media/`.
 
+## Update 2026.12.02
+
+There's a draft specification for the next version of Ribbit's message format: Ribbit Payload v1. It replaces today's plain-text header with the record format from Rattlechan, Ahmet Inan's over-the-air message board, so the two projects share a format and Ribbit can grow without breaking older apps. A Python reference encoder and its tests are in the same folder. Comments are welcome as Issues.
+
 ## Update 2026.11.25
 
 https://app.ribbitradio.org is live over HTTPS, decodes phone to phone, and has all 9 files correctly cached, including the decoder, so it works offline. Please file an issue if you notice any bugs! Next step is a user interface review and accessibility testing. 
